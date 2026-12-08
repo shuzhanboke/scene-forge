@@ -55,6 +55,81 @@ const upload = multer({
 const jobs = new Map()
 const SILENT_TIMER = 30 * 60 * 1000
 
+// ── 公网护栏 ──
+// 挂到公网后（scene.shuzhan.one），任何人都能让本机跑 Blender。
+// 不做限制的话，一次脚本请求就能把机器排满。这里做三件事：
+//   1. 并发上限：同时最多 SCENE_MAX_CONCURRENT 个任务，超出直接 429；
+//   2. 单 IP 冷却：同一 IP 两次生成至少间隔 SCENE_COOLDOWN 秒；
+//   3. 每日配额：全站每天最多 SCENE_DAILY_QUOTA 次，跨重启用文件计数。
+// 另可选开启 HTTP Basic 鉴权（SCENE_ACCESS_PASSWORD），不配则公开可访问。
+const MAX_CONCURRENT = Number(process.env.SCENE_MAX_CONCURRENT || 2)
+const COOLDOWN_MS = Number(process.env.SCENE_COOLDOWN || 30) * 1000
+const DAILY_QUOTA = Number(process.env.SCENE_DAILY_QUOTA || 80)
+const quotaPath = path.join(dataDir, 'quota.json')
+
+const ipLastSeen = new Map()
+let runningCount = 0
+
+function todayKey () {
+  return new Date().toISOString().slice(0, 10)
+}
+
+function readQuota () {
+  try {
+    const raw = JSON.parse(fs.readFileSync(quotaPath, 'utf8'))
+    if (raw.day === todayKey()) return raw
+  } catch { /* 文件不存在或损坏，按新的一天算 */ }
+  return { day: todayKey(), used: 0 }
+}
+
+function bumpQuota () {
+  const q = readQuota()
+  q.used += 1
+  try { fs.writeFileSync(quotaPath, JSON.stringify(q), 'utf8') } catch { /* 写不进去也不阻塞任务 */ }
+  return q
+}
+
+/** 取真实客户端 IP：走 Cloudflare 隧道时是 cf-connecting-ip，直连时是 socket 地址 */
+function clientIp (req) {
+  const cf = req.headers['cf-connecting-ip']
+  if (typeof cf === 'string' && cf) return cf
+  const xff = req.headers['x-forwarded-for']
+  if (typeof xff === 'string' && xff) return xff.split(',')[0].trim()
+  return req.socket?.remoteAddress || 'unknown'
+}
+
+/** 可选 Basic 鉴权；没配 SCENE_ACCESS_PASSWORD 就完全跳过 */
+function basicAuth (req, res, next) {
+  const password = process.env.SCENE_ACCESS_PASSWORD
+  if (!password) return next()
+  const user = process.env.SCENE_ACCESS_USER || 'scene'
+  const header = req.headers.authorization || ''
+  if (header.startsWith('Basic ')) {
+    const [u, p] = Buffer.from(header.slice(6), 'base64').toString('utf8').split(':')
+    if (u === user && p === password) return next()
+  }
+  res.set('WWW-Authenticate', 'Basic realm="scene-forge", charset="UTF-8"')
+  return res.status(401).send('需要访问口令')
+}
+
+/** 生成前的准入检查，返回错误文案或 null */
+function guardGenerate (req) {
+  if (runningCount >= MAX_CONCURRENT) {
+    return { code: 429, error: `本机同时只跑 ${MAX_CONCURRENT} 个任务，稍后再试` }
+  }
+  const ip = clientIp(req)
+  const last = ipLastSeen.get(ip) || 0
+  const wait = COOLDOWN_MS - (Date.now() - last)
+  if (wait > 0) {
+    return { code: 429, error: `同一来源每 ${Math.round(COOLDOWN_MS / 1000)} 秒只能生成一次，请等 ${Math.ceil(wait / 1000)} 秒` }
+  }
+  const quota = readQuota()
+  if (quota.used >= DAILY_QUOTA) {
+    return { code: 429, error: '今天的生成配额已用完，明天再来' }
+  }
+  return null
+}
+
 function jobLog (job, msg, level = '') {
   job.logs.push({ msg, level })
   if (job.logs.length > 400) job.logs.shift()
@@ -173,17 +248,28 @@ app.use('/api/assets', express.static(uploadDir, { fallthrough: false, index: fa
 
 app.get('/api/health', (_req, res) => {
   const exe = findBlender()
+  const quota = readQuota()
   res.json({
     ok: true,
     blenderAvailable: Boolean(exe),
     blenderPath: exe,
     blenderVersion: exe ? blenderVersion(exe) : null,
     blenderReason: exe ? null : '未找到 blender.exe，可按 README 将便携版放入 blender/ 目录',
-    llmConfigured: Boolean(process.env.SCENE_LLM_URL && process.env.SCENE_LLM_KEY)
+    llmConfigured: Boolean(process.env.SCENE_LLM_URL && process.env.SCENE_LLM_KEY),
+    guarded: Boolean(process.env.SCENE_ACCESS_PASSWORD),
+    limits: {
+      maxConcurrent: MAX_CONCURRENT,
+      cooldownSeconds: Math.round(COOLDOWN_MS / 1000),
+      dailyQuota: DAILY_QUOTA,
+      usedToday: quota.used
+    }
   })
 })
 
-app.post('/api/generate', (req, res) => {
+app.post('/api/generate', basicAuth, (req, res) => {
+  const blocked = guardGenerate(req)
+  if (blocked) return res.status(blocked.code).json({ error: blocked.error })
+
   upload.fields([{ name: 'image', maxCount: 1 }, { name: 'model', maxCount: 1 }])(req, res, (err) => {
     if (err) return res.status(400).json({ error: err.message })
     const prompt = String(req.body?.prompt || '').trim()
@@ -201,6 +287,11 @@ app.post('/api/generate', (req, res) => {
     }
     jobs.set(id, job)
 
+    // 计数只在真正开始跑时加，被上面挡掉的请求不占配额
+    ipLastSeen.set(clientIp(req), Date.now())
+    bumpQuota()
+    runningCount += 1
+
     const params = {
       prompt,
       style: String(req.body?.style || 'cinematic'),
@@ -211,7 +302,11 @@ app.post('/api/generate', (req, res) => {
     jobLog(job, `任务已创建 ${id}`)
     res.json({ jobId: id })
 
-    setImmediate(() => processJob(job, params))
+    setImmediate(() => {
+      processJob(job, params).finally(() => {
+        runningCount = Math.max(0, runningCount - 1)
+      })
+    })
   })
 })
 

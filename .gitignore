@@ -9,6 +9,7 @@ dist/
 data/uploads/
 data/outputs/
 data/history/
+data/quota.json
 
 # ---- Blender 便携版（1.3GB，按 README 自行下载，不入库）----
 blender/blender-*/

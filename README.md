@@ -226,6 +226,26 @@ Serverless 环境没有 Blender，部署上去会自动走程序化降级，只�
 2. 把便携版 Blender 解压到 `blender/`（或用 `BLENDER_PATH` 指向已有安装）
 3. `npm start`，前置 Nginx / Cloudflare Tunnel 反代 8787
 
+### 现网：scene.shuzhan.one
+
+线上入口是 **Cloudflare Tunnel**（`gpu-lab/bin/cloudflared.exe tunnel --protocol http2 run lumi-chat`），
+ingress 里 `scene.shuzhan.one → http://127.0.0.1:8787`，DNS 是灰云 CNAME 指向
+`3f1b99ba-0c70-4bee-9407-9284a23d8e69.cfargotunnel.com`。隧道与门户同机，**本机关机就 502**。
+
+### 公网护栏（必读）
+
+挂到公网后，任何拿到链接的人都能让本机跑 Blender。`server/index.js` 里做了三层限制，
+默认值可在 `.env` 里改：
+
+| 变量 | 默认 | 作用 |
+|---|---|---|
+| `SCENE_MAX_CONCURRENT` | `2` | 同时最多几个任务，超了直接 429 |
+| `SCENE_COOLDOWN` | `30` | 同一 IP 两次生成的最小间隔（秒） |
+| `SCENE_DAILY_QUOTA` | `80` | 全站每日上限，计数写在 `data/quota.json`（跨重启用） |
+| `SCENE_ACCESS_PASSWORD` | 空 | 配了就开 HTTP Basic 鉴权；**不配 = 完全公开** |
+
+`GET /api/health` 会返回 `guarded` 与 `limits.usedToday`，部署后先看这两个值。
+
 ## 数据与清理
 
 `data/` 三个子目录都在 gitignore 里，可以随时整体删除，服务会自动重建。
