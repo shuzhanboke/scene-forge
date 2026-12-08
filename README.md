@@ -120,6 +120,7 @@ scene-forge/
 │  ├─ smoke-generate.mjs 端到端冒烟：提交任务并轮询到结束
 │  ├─ smoke-inputs.mjs   端到端冒烟（素材版）：图片 + 模型 + 提示词一起提交
 │  ├─ mock-llm.mjs       假 LLM 端点（成功 / --fail 两模式），验证 LLM 精修与回退
+│  ├─ probe-ui.mjs       DOM 体检：历史列表、规格面板、按钮可用性、遮罩状态
 │  └─ screenshot.mjs     Playwright 截图 + 运行时错误采集
 └─ data/                 uploads / outputs / history（运行时生成，不入库）
 ```
@@ -180,6 +181,9 @@ npm run smoke:inputs -- .tmp/ground-test.png .tmp/monkey.obj "极简展厅，白
 
 npm run shot -- 验收 "?scene=<刚生成的 id>" 3000  # 截图落到 .shots/验收.png
 # → 同时输出 title / stats / engine / canvas 尺寸与运行时错误列表（应为空）
+
+npm run probe -- "?scene=<刚生成的 id>" 3000
+# → 输出 JSON：标题/状态/引擎/历史条数/规格面板行数/六个按钮的 disabled 状态/遮罩是否隐藏
 ```
 
 素材冒烟用的样例文件可以现做一个（OBJ / FBX 都能测）：

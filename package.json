@@ -11,7 +11,8 @@
     "check": "node --check server/index.js && node --check server/sceneSpec.js && node --check server/blenderRunner.js && node --check src/main.js",
     "smoke": "node scripts/smoke-generate.mjs",
     "smoke:inputs": "node scripts/smoke-inputs.mjs",
-    "shot": "node scripts/screenshot.mjs"
+    "shot": "node scripts/screenshot.mjs",
+    "probe": "node scripts/probe-ui.mjs"
   },
   "dependencies": {
     "express": "^5.1.0",
