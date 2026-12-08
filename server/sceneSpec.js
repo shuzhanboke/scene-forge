@@ -6,6 +6,7 @@ const PALETTES = {
   space: ['#6f8cff', '#b98bff', '#3ce8ff', '#101831', '#050914'],
   desert: ['#e0a96d', '#c97b4a', '#f2d5a0', '#5b3b2b', '#241812'],
   snow: ['#dbeafe', '#8fb8d9', '#f5f8ff', '#4a6b8a', '#111c2a'],
+  white: ['#f7f9fc', '#e3e9f0', '#ffffff', '#c7d2de', '#1a2028'],
   cinematic: ['#e8b06a', '#5c7fb5', '#d9dce6', '#2a3446', '#0d1420'],
   clay: ['#e5a58c', '#f0cfb1', '#9b7064', '#4b3a39', '#1a1518'],
   steel: ['#a8b4c2', '#66727f', '#d3dce7', '#3c454f', '#12171d'],
@@ -38,7 +39,8 @@ const THEME_RULES = [
   { re: /(森林|树木|forest|草原|green)/i, palette: 'forest', ground: '#1d2a22' },
   { re: /(太空|宇宙|星空|星际|space|galaxy|cosmic)/i, palette: 'space', ground: '#0a1020' },
   { re: /(沙漠|沙丘|夕阳|desert|dusk)/i, palette: 'desert', ground: '#3a2a20' },
-  { re: /(雪|冰川|winter|snow|ice)/i, palette: 'snow', ground: '#243746' }
+  { re: /(雪|冰川|winter|snow|ice)/i, palette: 'snow', ground: '#243746' },
+  { re: /(白色|纯白|洁白|极简|简约|留白|white|minimal)/i, palette: 'white', ground: '#e6ecf4' }
 ]
 
 const CN_NUM = { 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10 }
@@ -186,12 +188,19 @@ function mulberry32 (seed) {
   }
 }
 
+// 复数/集合量词：出现这些词时，量词「一座/一个」描述的是整体而不是单体数量，
+// 例如「一座白色建筑群」应当铺开成一组建筑，而不是只放一个方块。
+const PLURAL_RE = /(群|林|排|列|街区|城市|楼群|社区|系列|一堆|多个|多座|多栋|多棵|若干)/i
+const COUNT_RE = /(\d{1,2}|[一两二三四五六七八九十])\s*(个|座|棵|只|块|球|栋|枚|根|条|面|片)/
+
 function detectCount (prompt, fallback) {
-  const arabic = prompt.match(/(\d{1,2})\s*(个|座|棵|只|块|球|栋|枚)/)
-  if (arabic) return Math.min(16, Math.max(1, parseInt(arabic[1], 10)))
-  const cn = prompt.match(/([一两二三四五六七八九十])\s*(个|座|棵|只|块|球|栋|枚)/)
-  if (cn) return CN_NUM[cn[1]] || fallback
-  return fallback
+  const m = prompt.match(COUNT_RE)
+  if (!m) return fallback
+  const n = /^\d+$/.test(m[1]) ? parseInt(m[1], 10) : CN_NUM[m[1]]
+  if (!n) return fallback
+  // 「一座…建筑群」「一片…森林」这类说法，量词修饰的是集合，回退到密度档位。
+  if (n === 1 && PLURAL_RE.test(prompt)) return fallback
+  return Math.min(16, Math.max(1, n))
 }
 
 function positions (layout, count, rand, spread) {
@@ -223,7 +232,7 @@ export function buildSpec ({ prompt, style = 'cinematic', density = 'balanced', 
 
   let layout = 'random'
   if (/(环形|环绕|围绕|圆|circle|ring|orbit)/i.test(prompt)) layout = 'circle'
-  else if (/(网格|阵列|整齐|排列|grid|array)/i.test(prompt)) layout = 'grid'
+  else if (/(网格|阵列|整齐|排列|grid|array|群|建筑群|楼群)/i.test(prompt)) layout = 'grid'
   else if (/(一排|线性|街道|line|row)/i.test(prompt)) layout = 'line'
 
   const houseLike = HOUSE_RE.test(prompt)

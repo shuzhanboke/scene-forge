@@ -120,6 +120,7 @@ async function processJob (job, params) {
     job.result = {
       id: job.id,
       prompt: params.prompt,
+      title: cleanSpec.title || params.prompt.slice(0, 16),
       engine,
       blenderVersion: engine === 'blender' ? version : null,
       spec: cleanSpec,

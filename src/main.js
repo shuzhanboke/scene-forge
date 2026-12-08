@@ -259,7 +259,29 @@ function buildProcedural (spec) {
 
 function loadAsset (url, meta = {}) {
   const apply = (obj) => {
-    obj.position.set(...(meta.position || [0, 0, 0]))
+    // 上传的模型常自带相机 / 灯光 / 地面，GLB 模式下会与场景自己的叠加。
+    // 在浏览器这一侧也过滤一次，保证走程序化降级时观感一致。
+    const drop = []
+    obj.traverse((o) => {
+      if (o.isCamera || o.isLight) drop.push(o)
+    })
+    for (const o of drop) o.parent?.remove(o)
+
+    const box = new THREE.Box3().setFromObject(obj)
+    if (Number.isFinite(box.min.y)) {
+      const size = new THREE.Vector3()
+      box.getSize(size)
+      const center = new THREE.Vector3()
+      box.getCenter(center)
+      // 与 Blender 侧同样的规则：水平居中、底面贴地。
+      obj.position.set(
+        (meta.position?.[0] || 0) - center.x * (meta.scale || 1),
+        (meta.position?.[1] || 0) - box.min.y * (meta.scale || 1),
+        (meta.position?.[2] || 0) - center.z * (meta.scale || 1)
+      )
+    } else {
+      obj.position.set(...(meta.position || [0, 0, 0]))
+    }
     obj.scale.setScalar(meta.scale || 1)
     if (meta.rotation) obj.rotation.set(...meta.rotation)
     obj.traverse((o) => {
@@ -284,7 +306,8 @@ function showResult (result) {
   const spec = result.spec
   clearRoot()
 
-  $('scene-title').textContent = result.title || '已生成场景'
+  // 老的历史记录里没有顶层 title，回退到 spec.title，避免标题栏全是「已生成场景」。
+  $('scene-title').textContent = result.title || spec.title || '已生成场景'
   $('scene-sub').textContent = (result.prompt || '').slice(0, 72)
   $('engine-strip').textContent = result.engine === 'blender'
     ? `Blender ${result.blenderVersion || ''} · GLB ${result.glbSize ? (result.glbSize / 1024).toFixed(0) + ' KB' : ''}`

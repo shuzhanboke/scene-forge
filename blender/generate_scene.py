@@ -171,7 +171,7 @@ def add_primitive(item):
         bake_transform(obj)
 
 
-def import_model(path, meta):
+def import_model(path, meta, spec=None):
     if not path or not os.path.exists(path):
         print('[scene-forge] model file missing:', path)
         return
@@ -192,18 +192,64 @@ def import_model(path, meta):
     imported = list(bpy.context.selected_objects)
     if not imported:
         return
+
+    # 上传的模型常常是别的工具导出的完整场景，自带相机 / 灯光 / 地面。
+    # 这些必须丢掉，否则会和本场景的灯光叠加（画面过曝）并抢走渲染相机。
+    keep_ground = not (spec or {}).get('ground', {}).get('enabled', True)
+    dropped = []
+    for obj in list(imported):
+        if obj.type in ('CAMERA', 'LIGHT'):
+            dropped.append(obj.name)
+            imported.remove(obj)
+            bpy.data.objects.remove(obj, do_unlink=True)
+        elif obj.type == 'MESH' and not keep_ground and obj.name.lower().startswith('ground'):
+            # 模型自带的地面与 spec 的地面重叠，留一个就够。
+            dropped.append(obj.name)
+            imported.remove(obj)
+            bpy.data.objects.remove(obj, do_unlink=True)
+    if dropped:
+        print('[scene-forge] model extras removed:', ', '.join(dropped[:8]))
+
+    if not imported:
+        return
+
     scale = float(meta.get('scale') or 1)
     loc = to_blender(meta.get('position'))
     rot_y = float((meta.get('rotation') or [0, 0, 0])[1])
-    center = Vector((0, 0, 0))
+
+    # Blender 的 glTF/OBJ/FBX 导入器已经把 Y-up 转成 Z-up，这里不要再换轴：
+    # 只做「包围盒居中 → 平移到目标位置 → 整体缩放」。
+    meshes = [o for o in imported if o.type == 'MESH']
+    if meshes:
+        corners = []
+        for obj in meshes:
+            corners.extend(obj.matrix_world @ Vector(c) for c in obj.bound_box)
+        center = sum(corners, Vector((0, 0, 0))) / len(corners)
+        lowest = min(c.z for c in corners)
+        extent = max(
+            max(c.x for c in corners) - min(c.x for c in corners),
+            max(c.y for c in corners) - min(c.y for c in corners),
+            max(c.z for c in corners) - min(c.z for c in corners),
+        )
+        # 外部模型单位五花八门：几厘米的微缩件和几百米的城市模型都见过。
+        # 只在一个「离谱」区间外才自动归一化，正常尺寸的模型保持原样。
+        if extent > 0:
+            auto = 1.0
+            if extent * scale > 14:
+                auto = 6.0 / (extent * scale)
+            elif extent * scale < 0.4:
+                auto = 1.2 / (extent * scale)
+            if auto != 1.0:
+                scale *= auto
+                print('[scene-forge] model auto-scaled x%.3f (extent %.2f)' % (auto, extent))
+    else:
+        center = Vector((0, 0, 0))
+        lowest = 0.0
+
     for obj in imported:
-        if obj.type == 'MESH':
-            center += obj.location
-    center /= max(1, len(imported))
-    for obj in imported:
-        obj.location = (obj.location.x - center.x + loc[0] + scale * obj.location.x,
-                        obj.location.y - center.y + loc[1] - scale * obj.location.z,
-                        obj.location.z - center.z + loc[2] + scale * obj.location.y)
+        obj.location = (loc[0] + scale * (obj.location.x - center.x),
+                        loc[1] + scale * (obj.location.y - center.y),
+                        loc[2] + scale * (obj.location.z - lowest))
         obj.scale *= scale
         obj.rotation_euler.z += rot_y
 
@@ -263,7 +309,7 @@ def main():
         add_primitive(item)
 
     model_meta = spec.get('model') or {}
-    import_model(model_meta.get('path'), model_meta)
+    import_model(model_meta.get('path'), model_meta, spec)
 
     for idx, light in enumerate(spec.get('lights', [])):
         if light.get('type') != 'point':

@@ -42,6 +42,22 @@ blender/blender-5.2.5-windows-x64/blender.exe
 > 官方 `download.blender.org` 在国内常被 TLS 拦截，实测可用阿里云镜像：
 > `https://mirrors.aliyun.com/blender/release/Blender5.2/`（清华 / 中科大镜像不通）。
 
+### 版本锁定
+
+本项目**只针对 Blender 5.2.x 验证过**（当前实测 5.2.5）。换大版本前请先跑一遍
+`npm run smoke` 与 `npm run shot`，重点看建筑是否散架、材质是否过曝 —— 这两类问题
+都是 Blender API 变更（而不是本项目逻辑）引起的：
+
+| 依赖的 Blender API | 5.2 下的约束 |
+|---|---|
+| `bpy.ops.mesh.primitive_cylinder_add` | 已无 `radius1` / `radius2`，只有 `radius` |
+| `bpy.ops.mesh.primitive_cone_add` | 仍有 `radius1` / `radius2`，与 cylinder 不对称 |
+| `bpy.ops.object.transform_apply` | 用于把缩放/旋转烘焙进网格（见「坐标系」） |
+| `bpy.ops.export_scene.gltf` | `export_apply` 必须为 `False` |
+| 渲染引擎枚举 | `BLENDER_EEVEE_NEXT` 存在则用之，否则回退 `BLENDER_EEVEE` |
+
+`GET /api/health` 的 `blenderVersion` 会把实际版本报出来，部署后第一件事就看它。
+
 ## 接口
 
 | 方法 | 路径 | 说明 |
@@ -69,6 +85,21 @@ $env:SCENE_LLM_MODEL='gpt-4o-mini'   # 可选，默认 gpt-4o-mini
 
 LLM 超时 20 秒，任何异常都退回规则引擎的规格，不会阻塞生成。
 
+想在没有真实 Key 的情况下验证这条链路，用内置的假端点（它会故意把第一个物体改成金色球、
+背景改纯黑，方便肉眼确认精修确实生效）：
+
+```powershell
+node scripts/mock-llm.mjs 9911          # 成功模式
+node scripts/mock-llm.mjs 9911 --fail   # 失败模式（返回 500，验证自动回退）
+
+$env:SCENE_LLM_URL='http://127.0.0.1:9911/v1/chat/completions'
+$env:SCENE_LLM_KEY='test'
+npm start
+```
+
+成功时服务端日志无异常、`spec.environment.background` 变 `#000000`、首个物体变 `sphere/#ffd700`；
+失败时日志出现 `[sceneSpec] LLM refine skipped: LLM HTTP 500`，场景仍按规则引擎正常生成。
+
 ## 目录
 
 ```
@@ -87,9 +118,24 @@ scene-forge/
 │  ├─ build.js           Vite 构建（把 TEMP 指到 .tmp，规避 Windows 权限问题）
 │  ├─ start.js           生产启动（跨平台设置 NODE_ENV）
 │  ├─ smoke-generate.mjs 端到端冒烟：提交任务并轮询到结束
+│  ├─ smoke-inputs.mjs   端到端冒烟（素材版）：图片 + 模型 + 提示词一起提交
+│  ├─ mock-llm.mjs       假 LLM 端点（成功 / --fail 两模式），验证 LLM 精修与回退
 │  └─ screenshot.mjs     Playwright 截图 + 运行时错误采集
 └─ data/                 uploads / outputs / history（运行时生成，不入库）
 ```
+
+## 上传的模型怎么进场景
+
+Blender 的 glTF / OBJ / FBX 导入器已经把 Y-up 转成 Z-up，所以 `import_model()` **不再换轴**，
+只做三件事（`blender/generate_scene.py:174-238`）：
+
+1. **丢掉模型自带的相机与灯光**。上传的常常是别的工具导出的整包场景，自带 point 光会和本场景的
+   两盏灯叠加（画面直接过曝），自带相机还会抢走渲染视角。名字以 `ground` 开头的网格在
+   spec 已经有地面时也一并丢掉，避免两层地面打架。
+2. **按包围盒居中**（不是按各物体 location 的平均值）：`center` 取所有网格世界坐标包围盒的
+   平均，`lowest` 取最低点，模型因此稳踩在 y=0 上，不再半截埋进地面。
+3. **整体缩放 + 绕 Z 旋转**，幅度来自 `spec.model.scale` / `rotation`。
+
 
 ## 坐标系（改这里之前务必读）
 
@@ -115,6 +161,9 @@ scene-forge/
 | `NODE_ENV=production node ...` 在 Windows 无效 | 用 `npm start`（走 `scripts/start.js` 显式设环境变量） |
 | 遮罩层 `[hidden]` 不生效 | CSS grid 会覆盖 `hidden`，必须显式写 `.viewport-overlay[hidden]{display:none}` |
 | 程序化降级时看不到模型文件 | 上传素材原样留在 `data/uploads/`，规格里只保存相对 URL |
+| 上传模型后整个场景过曝 / 视角乱飞 | 模型自带 light / camera 被原样导入；`import_model()` 现在先删掉它们 |
+| 上传模型陷进地面 / 悬空 | 之前用各物体 `location` 求平均当中心，多网格模型会算错；改用世界坐标包围盒中心 + 最低点贴地 |
+| 历史场景标题全是「已生成场景」 | `job.result` 之前没带 `title`；现在补上，前端再回退到 `spec.title` 兼容老记录 |
 
 ## 验收
 
@@ -126,8 +175,17 @@ npm start                                       # 另开一个窗口
 npm run smoke -- "一个钢铁小屋，金属外墙，人字屋顶，工业风，冷灰色调"
 # → 打印 create / 阶段推进 / final status = done / total 秒数
 
+npm run smoke:inputs -- .tmp/ground-test.png .tmp/monkey.obj "极简展厅，白色墙面，一个中央展品"
+# → 图片 + 模型 + 提示词一起提交，末尾打印 spec.image / spec.model / objects 数
+
 npm run shot -- 验收 "?scene=<刚生成的 id>" 3000  # 截图落到 .shots/验收.png
 # → 同时输出 title / stats / engine / canvas 尺寸与运行时错误列表（应为空）
+```
+
+素材冒烟用的样例文件可以现做一个（OBJ / FBX 都能测）：
+
+```powershell
+blender/blender-5.2.5-windows-x64/blender.exe --background --factory-startup --python .tmp/make_samples.py
 ```
 
 `smoke` 与 `shot` 依赖本机已装 Playwright 的 chromium（只 `shot` 用），
