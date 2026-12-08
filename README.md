@@ -85,6 +85,16 @@ $env:SCENE_LLM_MODEL='gpt-4o-mini'   # 可选，默认 gpt-4o-mini
 
 LLM 超时 20 秒，任何异常都退回规则引擎的规格，不会阻塞生成。
 
+配置也可以写进项目根目录的 `.env`（Node 22+ 自带 `loadEnvFile`，无需装 dotenv；
+真实环境变量优先，`.env` 只补空缺）。从 `.env.example` 复制即可：
+
+```powershell
+Copy-Item .env.example .env
+# 编辑 .env 填入 SCENE_LLM_URL / SCENE_LLM_KEY
+```
+
+启动日志出现 `[scene-forge] 已载入 .env` 说明生效。
+
 想在没有真实 Key 的情况下验证这条链路，用内置的假端点（它会故意把第一个物体改成金色球、
 背景改纯黑，方便肉眼确认精修确实生效）：
 

@@ -9,6 +9,19 @@ import { buildSpec, llmRefine } from './sceneSpec.js'
 import { findBlender, blenderVersion, runBlender } from './blenderRunner.js'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+
+// 可选：项目根目录的 .env（Node 22+ 自带 loadEnvFile，不引第三方依赖）。
+// 已存在的真实环境变量优先，.env 只做补充，方便把 SCENE_LLM_* 这类配置写在本地。
+const envPath = path.join(root, '.env')
+if (fs.existsSync(envPath)) {
+  try {
+    process.loadEnvFile(envPath)
+    console.log('[scene-forge] 已载入 .env')
+  } catch (err) {
+    console.warn('[scene-forge] .env 读取失败：', err.message)
+  }
+}
+
 const dataDir = path.join(root, 'data')
 const uploadDir = path.join(dataDir, 'uploads')
 const outputDir = path.join(dataDir, 'outputs')
