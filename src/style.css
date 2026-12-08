@@ -265,3 +265,21 @@ select { appearance: none; background-image: linear-gradient(45deg, transparent 
   .layout { grid-template-columns: 290px minmax(360px, 1fr); }
   .panel-right { display: none; }
 }
+
+/* 窄屏 / 手机：三栏压成一栏，输入在上、视口居中、历史在下的纵向流。
+   不写这段时 grid 的 320px + 420px 最小宽会把页面撑到 650px，手机上横向滚动。 */
+@media (max-width: 820px) {
+  .layout {
+    grid-template-columns: 1fr;
+    height: auto;
+    min-height: calc(100% - 60px);
+  }
+  .panel-left { border-right: none; border-bottom: 1px solid var(--border); overflow: visible; }
+  .panel-right { display: flex; border-left: none; border-top: 1px solid var(--border); }
+  .viewport-wrap { height: 62vh; min-height: 380px; }
+  .topbar { padding: 0 12px; }
+  .brand-sub { display: none; }
+  .viewport-actions { flex-wrap: wrap; }
+  .viewport-actions .icon-btn { font-size: 11px; padding: 6px 9px; }
+}
+
