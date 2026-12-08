@@ -367,7 +367,8 @@ export async function llmRefine (spec, { url, key, model }) {
       prompt: spec.prompt,
       image: spec.image,
       model: spec.model,
-      camera: parsed.camera || spec.camera
+      camera: parsed.camera || spec.camera,
+      __llmRefined: true
     }
   } catch (err) {
     console.warn('[sceneSpec] LLM refine skipped:', err.message)

@@ -12,7 +12,16 @@ const state = {
   logs: [],
   polling: null,
   previewUrls: {},
-  history: []
+  history: [],
+  mode: 'classic',
+  liveFrame: null
+}
+
+// 三种生成能力的说明（与 server/config.js 保持一致）
+const MODE_DETAILS = {
+  classic: '关键词解析成规格，Blender 无头渲染导出 GLB，浏览器只负责展示与交互。画质上限最高。',
+  blenderMcp: '让 LLM 直接写 Blender Python 建模脚本，无头执行导出 GLB。没配 LLM 时用内置模板脚本。',
+  liveThree: 'LLM 直接写一段 three.js 场景代码，浏览器执行。无需模型文件，最适合快速原型与互动网站。'
 }
 
 /* ---------- three.js viewer ---------- */
@@ -117,6 +126,8 @@ new ResizeObserver(resize).observe(canvas.parentElement)
 resize()
 
 function clearRoot () {
+  state.liveFrame = null
+  state.liveClock = 0
   for (const child of [...root.children]) {
     child.traverse((obj) => {
       if (obj.geometry) obj.geometry.dispose()
@@ -301,6 +312,24 @@ function loadAsset (url, meta = {}) {
   }
 }
 
+// 能力三：在浏览器里执行 LLM 写的 three.js 代码。
+// 用 Function 构造而不是 eval，注入 THREE 与 ctx；约定代码定义 setupScene(THREE, ctx)。
+function executeLiveThree (code) {
+  state.liveFrame = null
+  const ctx = {
+    scene: root,
+    camera,
+    renderer,
+    width: renderer.domElement.width,
+    height: renderer.domElement.height,
+    onFrame: null
+  }
+  const setup = new Function('THREE', 'ctx', `${code}\n;return typeof setupScene === 'function' ? setupScene : null;`)
+  const fn = setup(THREE, ctx)
+  if (typeof fn === 'function') fn(THREE, ctx)
+  if (typeof ctx.onFrame === 'function') state.liveFrame = ctx.onFrame
+}
+
 function showResult (result) {
   state.result = result
   const spec = result.spec
@@ -309,16 +338,36 @@ function showResult (result) {
   // 老的历史记录里没有顶层 title，回退到 spec.title，避免标题栏全是「已生成场景」。
   $('scene-title').textContent = result.title || spec.title || '已生成场景'
   $('scene-sub').textContent = (result.prompt || '').slice(0, 72)
-  $('engine-strip').textContent = result.engine === 'blender'
+  const engineName = result.engine === 'blender'
     ? `Blender ${result.blenderVersion || ''} · GLB ${result.glbSize ? (result.glbSize / 1024).toFixed(0) + ' KB' : ''}`
-    : '浏览器程序化渲染 · 本机未检测到 Blender'
+    : result.engine === 'blender-script'
+      ? `AI 脚本驱动 Blender ${result.blenderVersion || ''} · GLB ${result.glbSize ? (result.glbSize / 1024).toFixed(0) + ' KB' : ''}`
+      : result.engine === 'live-three'
+        ? `AI 直写 three.js · 浏览器实时执行${result.llmDriven ? ' · LLM 驱动' : ' · 内置模板'}`
+        : '浏览器程序化渲染 · 本机未检测到 Blender'
+  $('engine-strip').textContent = engineName
   $('viewport-overlay').hidden = true
 
-  ambient.intensity = result.engine === 'blender' ? 0.55 : 1.25
-  keyLight.intensity = result.engine === 'blender' ? 0.8 : 2.4
-  renderer.toneMappingExposure = result.engine === 'blender' ? 0.95 : 1.05
+  const isGLB = result.engine === 'blender' || result.engine === 'blender-script'
+  ambient.intensity = isGLB ? 0.55 : 1.25
+  keyLight.intensity = isGLB ? 0.8 : 2.4
+  renderer.toneMappingExposure = isGLB ? 0.95 : 1.05
 
-  if (result.glbUrl) {
+  if (result.engine === 'live-three' && result.codeUrl) {
+    // 能力三：拉取代码并在浏览器执行
+    fetch(result.codeUrl).then((r) => r.text()).then((code) => {
+      try {
+        executeLiveThree(code)
+        log('three.js 场景代码执行成功', 'ok')
+      } catch (err) {
+        log(`场景代码执行失败，回退程序化渲染: ${err.message}`, 'error')
+        buildProcedural(spec)
+      }
+    }).catch((err) => {
+      log(`场景代码加载失败，回退程序化渲染: ${err.message}`, 'error')
+      buildProcedural(spec)
+    })
+  } else if (result.glbUrl) {
     loaderGLB.load(result.glbUrl, (gltf) => {
       root.add(gltf.scene)
       const matte = new URLSearchParams(location.search).get('matte') === '1'
@@ -344,6 +393,7 @@ function showResult (result) {
   renderSpecView(spec)
   $('download-glb').disabled = !result.glbUrl
   $('download-blend').disabled = !result.blendUrl
+  $('download-code').disabled = !result.codeUrl
   $('download-spec').disabled = false
   $('share-btn').disabled = false
   $('regen-btn').disabled = false
@@ -560,6 +610,7 @@ function download (field, suffix) {
 }
 $('download-glb').addEventListener('click', () => download('glbUrl', 'glb'))
 $('download-blend').addEventListener('click', () => download('blendUrl', 'blend'))
+$('download-code').addEventListener('click', () => download('codeUrl', 'js'))
 $('download-spec').addEventListener('click', () => download('specUrl', 'json'))
 
 $('share-btn').addEventListener('click', async () => {
@@ -669,6 +720,20 @@ async function pollJob (jobId) {
   })
 }
 
+// 三种能力的 UI 切换
+document.querySelectorAll('#mode-switch .mode-btn').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('#mode-switch .mode-btn').forEach((b) => {
+      const on = b === btn
+      b.classList.toggle('active', on)
+      b.setAttribute('aria-checked', String(on))
+    })
+    state.mode = btn.dataset.mode
+    $('mode-detail').textContent = MODE_DETAILS[state.mode] || ''
+    log(`已切换能力：${btn.querySelector('strong').textContent}`)
+  })
+})
+
 $('generate-btn').addEventListener('click', async () => {
   const prompt = $('prompt').value.trim()
   if (!prompt) {
@@ -691,6 +756,7 @@ $('generate-btn').addEventListener('click', async () => {
     form.append('prompt', prompt)
     form.append('style', $('style').value)
     form.append('density', $('density').value)
+    form.append('mode', state.mode)
     if (state.imageFile) form.append('image', state.imageFile)
     if (state.modelFile) form.append('model', state.modelFile)
     const res = await fetch('/api/generate', { method: 'POST', body: form })
@@ -761,6 +827,10 @@ function animate (now) {
   lastTime = now
   controls.update()
   if ($('auto-rotate').checked) root.rotation.y += dt * 0.12
+  if (state.liveFrame) {
+    state.liveClock = (state.liveClock || 0) + dt
+    try { state.liveFrame(state.liveClock) } catch (err) { state.liveFrame = null }
+  }
   renderer.render(scene, camera)
 }
 requestAnimationFrame(animate)

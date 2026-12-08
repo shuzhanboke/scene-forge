@@ -7,10 +7,14 @@
 
 ## 它做什么
 
+- **三种生成能力**（左栏可切换，对应抖音视频《最近爆火的 Blender+Three.js 是什么？》的三种玩法）：
+  1. **经典 GLB 管线**：关键词 → 场景规格 → Blender 无头渲染导出 GLB → three.js 展示交互。画质上限最高。
+  2. **AI 操纵 Blender**：LLM 直接写 Blender Python 建模脚本 → 无头执行导出 GLB。没配 LLM 时用内置模板脚本，链路照样跑通。
+  3. **AI 直写 three.js**：LLM 写一段自包含场景代码 → 浏览器执行，无需模型文件，最适合快速原型与互动网站。
 - **三种输入**：提示词（必填）、图片参考（PNG/JPG/WEBP）、3D 模型（GLB/GLTF/OBJ/FBX）。
-- **两套引擎**：本机有 Blender 就走 Blender 无头建模并导出 GLB + .blend；没装或失败时自动降级为浏览器里的 three.js 程序化渲染，页面不会白屏。
+- **降级不白屏**：前两种能力依赖本机 Blender，没装或失败时自动降级为浏览器 three.js 程序化渲染；第三种能力纯浏览器执行。
 - **结果可复用**：每次生成都写历史记录，右栏可回看；`?scene=<id>` 是分享深链，`?prompt=...&auto=1` 是一键复现链接。
-- **导出**：GLB（引擎用）、BLEND（进 Blender 继续改）、JSON（场景规格，可手改后再喂回来）。
+- **导出**：GLB（引擎用）、BLEND（进 Blender 继续改）、JS（能力三的场景代码）、JSON（场景规格，可手改后再喂回来）。
 
 ## 快速开始
 
@@ -74,9 +78,21 @@ blender/blender-5.2.5-windows-x64/blender.exe
 生成是异步的：`POST /api/generate` 立刻返回 `jobId`，前端每 700ms 轮询 `/api/jobs/:id`，
 任务在内存里保留 30 分钟。
 
-### 可选：LLM 精修场景规格
+### 三种生成能力与 LLM
 
-不配也能用（走本地规则引擎 `buildSpec`）。配上之后，规则的初始规格会再交给 LLM 调一遍参数：
+`POST /api/generate` 的 `mode` 字段决定走哪条路（默认 `classic`）：
+
+| `mode` | 引擎（`result.engine`） | 产物 | 依赖 |
+|---|---|---|---|
+| `classic` | `blender` / `procedural` | GLB + BLEND | Blender；LLM 可选（精修规格） |
+| `blenderMcp` | `blender-script` / `procedural` | GLB | Blender；LLM 可选（写建模脚本） |
+| `liveThree` | `live-three` | 场景 JS 代码 | 纯浏览器，无需 Blender / 模型文件 |
+
+三种能力下 LLM 都不是必须的：没配 `SCENE_LLM_*` 时分别回退到规则引擎 / 内置 Blender 模板脚本 / 内置 three.js 模板。`GET /api/health` 的 `modes` 字段会列出三档的说明，`llmConfigured` 告诉你当前是否配了 LLM。
+
+### 可选：LLM 精修与代码生成
+
+配上 LLM 后：classic 会精修场景规格，blenderMcp 会写建模脚本，liveThree 会写 three.js 场景代码：
 
 ```powershell
 $env:SCENE_LLM_URL='https://api.openai.com/v1/chat/completions'
@@ -84,7 +100,7 @@ $env:SCENE_LLM_KEY='sk-...'
 $env:SCENE_LLM_MODEL='gpt-4o-mini'   # 可选，默认 gpt-4o-mini
 ```
 
-LLM 超时 20 秒，任何异常都退回规则引擎的规格，不会阻塞生成。
+LLM 超时 90 秒，任何异常都退回规则引擎的规格，不会阻塞生成。
 
 配置也可以写进项目根目录的 `.env`（Node 22+ 自带 `loadEnvFile`，无需装 dotenv；
 真实环境变量优先，`.env` 只补空缺）。从 `.env.example` 复制即可：
@@ -121,10 +137,15 @@ scene-forge/
 │  └─ style.css
 ├─ server/
 │  ├─ index.js           Express：上传、任务队列、历史、静态托管、Vite 中间件
+│  ├─ config.js          三种生成能力的定义与模式归一化
+│  ├─ aiClient.js        OpenAI 兼容 LLM 客户端（超时降级）
 │  ├─ sceneSpec.js       提示词 → 场景规格（规则引擎 + 可选 LLM 精修）
+│  ├─ blenderScript.js   LLM 写 Blender 建模脚本（能力二，内置模板兜底）
+│  ├─ liveThree.js       LLM 写 three.js 场景代码（能力三，内置模板兜底）
 │  └─ blenderRunner.js   探测 Blender、跑无头脚本、收集日志
 ├─ blender/
-│  └─ generate_scene.py  spec.json → scene.glb + scene.blend（Blender 5.2）
+│  ├─ generate_scene.py  spec.json → scene.glb + scene.blend（能力一，Blender 5.2）
+│  └─ run_script.py      执行 LLM 写的 Python 建模脚本 → scene.glb（能力二）
 ├─ scripts/
 │  ├─ build.js           Vite 构建（把 TEMP 指到 .tmp，规避 Windows 权限问题）
 │  ├─ start.js           生产启动（跨平台设置 NODE_ENV）
@@ -176,6 +197,9 @@ Blender 的 glTF / OBJ / FBX 导入器已经把 Y-up 转成 Z-up，所以 `impor
 | 上传模型后整个场景过曝 / 视角乱飞 | 模型自带 light / camera 被原样导入；`import_model()` 现在先删掉它们 |
 | 上传模型陷进地面 / 悬空 | 之前用各物体 `location` 求平均当中心，多网格模型会算错；改用世界坐标包围盒中心 + 最低点贴地 |
 | 历史场景标题全是「已生成场景」 | `job.result` 之前没带 `title`；现在补上，前端再回退到 `spec.title` 兼容老记录 |
+| 能力二（AI 写 Blender 脚本）只建模不导出、报「Blender 未写出状态文件」 | `runBlender()` 把用户脚本当 harness 直接跑了，脚本里没有导出/写状态逻辑；现改为 `run_script.py` 包裹执行用户脚本再导出 |
+| 能力一（classic）首跑 FileNotFoundError | `spec.json` 之前写在 Blender 调用之后；现各分支都在 runBlender 前先写 spec |
+| `liveThree` 场景不显示或动画不动 | 代码必须由浏览器执行，服务端只提供 JS 文本；前端需 fetch `codeUrl` → `executeLiveThree` → 每帧调 `ctx.onFrame` |
 | 手机上页面横向滚动、右侧被切掉 | 三栏 grid 的最小宽（320+420）撑破视口；`@media (max-width:820px)` 压成一栏纵向流 |
 
 ## 响应式断点
@@ -204,6 +228,18 @@ npm run shot -- 验收 "?scene=<刚生成的 id>" 3000  # 截图落到 .shots/�
 
 npm run probe -- "?scene=<刚生成的 id>" 3000
 # → 输出 JSON：标题/状态/引擎/历史条数/规格面板行数/六个按钮的 disabled 状态/遮罩是否隐藏
+```
+
+三种生成能力逐一验收（提交时带 `mode=classic|blenderMcp|liveThree`）：
+
+```powershell
+# 用 Node fetch+FormData 最方便（PowerShell 的 Invoke-RestMethod -Body hashtable
+# 提交 multipart 会报「提示词不能为空」，别用）
+node .tmp/test-modes.mjs
+# → classic: engine=blender, GLB 约 13 KB
+# → blenderMcp: engine=blender-script, GLB 约 55 KB（内置模板 40 物体）
+# → liveThree: engine=live-three, codeUrl 有值（内置模板约 1 KB）
+# 浏览器截图（需 Playwright chromium）：node .tools/sf-modes-shot.mjs
 ```
 
 素材冒烟用的样例文件可以现做一个（OBJ / FBX 都能测）：

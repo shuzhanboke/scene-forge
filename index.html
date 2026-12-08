@@ -47,6 +47,28 @@
           </div>
 
           <section class="block">
+            <div class="section-title">
+              <span>生成能力</span>
+              <span class="hint">三种玩法</span>
+            </div>
+            <div class="mode-switch" id="mode-switch" role="radiogroup" aria-label="生成能力">
+              <button class="mode-btn active" data-mode="classic" role="radio" aria-checked="true">
+                <strong>经典 GLB 管线</strong>
+                <span>Blender 导出 → three.js 交互</span>
+              </button>
+              <button class="mode-btn" data-mode="blenderMcp" role="radio" aria-checked="false">
+                <strong>AI 操纵 Blender</strong>
+                <span>LLM 写建模脚本 → GLB</span>
+              </button>
+              <button class="mode-btn" data-mode="liveThree" role="radio" aria-checked="false">
+                <strong>AI 直写 three.js</strong>
+                <span>免模型文件 · 快速原型</span>
+              </button>
+            </div>
+            <p class="mode-detail" id="mode-detail">关键词解析成规格，Blender 无头渲染导出 GLB，画质上限最高。</p>
+          </section>
+
+          <section class="block">
             <label class="label" for="prompt">提示词</label>
             <textarea id="prompt" rows="5" spellcheck="false" placeholder="例如：赛博朋克风格的城市广场，霓虹灯，雨后地面反光，三个悬浮立方体"></textarea>
             <div class="chips" id="example-chips">
@@ -140,6 +162,7 @@
               <button class="icon-btn" id="fit-btn" title="重置视角">⤢ 重置视角</button>
               <button class="icon-btn" id="download-glb" disabled>导出 GLB</button>
               <button class="icon-btn" id="download-blend" disabled>导出 BLEND</button>
+              <button class="icon-btn" id="download-code" disabled>导出代码</button>
               <button class="icon-btn" id="download-spec" disabled>导出 JSON</button>
             </div>
           </div>

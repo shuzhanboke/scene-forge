@@ -109,6 +109,22 @@ select { appearance: none; background-image: linear-gradient(45deg, transparent 
 }
 .chip:hover { color: var(--accent); border-color: var(--accent); }
 
+.mode-switch { display: flex; flex-direction: column; gap: 6px; }
+.mode-btn {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 2px;
+  border: 1px solid var(--border-strong); background: var(--panel-2); border-radius: 8px;
+  padding: 8px 10px; text-align: left; cursor: pointer; transition: .15s;
+}
+.mode-btn strong { font-size: 12px; font-weight: 600; color: var(--text); }
+.mode-btn span { font-size: 10px; color: var(--dim); }
+.mode-btn:hover { border-color: var(--accent); }
+.mode-btn.active {
+  border-color: var(--accent); background: rgba(110,231,255,.08);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+.mode-btn.active strong { color: var(--accent); }
+.mode-detail { color: var(--dim); font-size: 10px; line-height: 1.5; margin: 8px 2px 0; }
+
 .dropzone {
   position: relative; display: flex; align-items: center; gap: 10px;
   border: 1px dashed var(--border-strong); border-radius: 8px; padding: 11px;

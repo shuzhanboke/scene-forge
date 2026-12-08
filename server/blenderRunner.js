@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const SCRIPT = path.join(root, 'blender', 'generate_scene.py')
+const RUN_SCRIPT = path.join(root, 'blender', 'run_script.py')
 
 function candidates () {
   const list = []
@@ -48,13 +49,19 @@ export function blenderVersion (exe) {
   }
 }
 
-export function runBlender ({ exe, specPath, glbPath, blendPath, statusPath, onLog }) {
+export function runBlender ({ exe, specPath, glbPath, blendPath, statusPath, onLog, scriptPath }) {
   return new Promise((resolve) => {
+    // scriptPath 提供时（AI 脚本模式）：用 run_script.py 包裹执行用户脚本并导出 GLB；
+    // 否则（经典管线）：直接跑 generate_scene.py。
+    const python = scriptPath ? RUN_SCRIPT : SCRIPT
+    const tail = scriptPath
+      ? [scriptPath, glbPath, statusPath]
+      : [specPath, glbPath, blendPath, statusPath]
     const args = [
       '--background',
       '--factory-startup',
-      '--python', SCRIPT,
-      '--', specPath, glbPath, blendPath, statusPath
+      '--python', python,
+      '--', ...tail
     ]
     const logs = []
     const push = (text, stream) => {

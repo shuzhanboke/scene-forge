@@ -7,6 +7,9 @@ import { randomUUID } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import { buildSpec, llmRefine } from './sceneSpec.js'
 import { findBlender, blenderVersion, runBlender } from './blenderRunner.js'
+import { MODES, normalizeMode, threeVersion } from './config.js'
+import { buildBlenderScript } from './blenderScript.js'
+import { buildThreeCode } from './liveThree.js'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -149,58 +152,107 @@ async function processJob (job, params) {
   try {
     const jobDir = path.join(outputDir, job.id)
     await fsp.mkdir(jobDir, { recursive: true })
-
-    job.stage = '解析提示词'
-    jobLog(job, '开始解析提示词并生成场景规格')
-    let spec = buildSpec(params)
-    spec = await llmRefine(spec, {
-      url: process.env.SCENE_LLM_URL,
-      key: process.env.SCENE_LLM_KEY,
-      model: process.env.SCENE_LLM_MODEL
-    })
-    jobLog(job, `场景规格完成：${spec.objects.length} 个物体，风格 ${spec.style}`)
-
+    const mode = normalizeMode(params.mode)
     const specPath = path.join(jobDir, 'spec.json')
     const glbPath = path.join(jobDir, 'scene.glb')
     const blendPath = path.join(jobDir, 'scene.blend')
     const statusPath = path.join(jobDir, 'status.json')
-
-    if (spec.image) spec.image.path = params.image?.path || null
-    if (spec.model) spec.model.path = params.model?.path || null
-    await fsp.writeFile(specPath, JSON.stringify(spec, null, 2), 'utf8')
-
     const blenderExe = findBlender()
     const version = blenderVersion(blenderExe)
+
+    // 三种能力共用的结果骨架
     let engine = 'procedural'
     let glbSize = 0
+    let spec = null
+    let codeAsset = null // mode=liveThree：交给浏览器的 three.js 代码
+    const generatedBy = { llm: false }
 
-    if (blenderExe) {
-      job.stage = 'Blender 建模'
-      jobLog(job, `调用 Blender ${version || ''} 建模中…`, 'ok')
-      const run = await runBlender({
-        exe: blenderExe,
-        specPath,
-        glbPath,
-        blendPath,
-        statusPath,
-        onLog: (entry) => jobLog(job, entry.msg.replace(/^\[blender:(out|err)\]\s*/, ''), entry.level)
-      })
-      run.logs = []
-      if (run.ok) {
-        engine = 'blender'
-        glbSize = run.glbSize
-        job.stage = '导出 GLB 完成'
-        jobLog(job, `GLB 导出成功：${(glbSize / 1024).toFixed(0)} KB`, 'ok')
-      } else {
-        job.stage = '程序化场景'
-        jobLog(job, `Blender 生成失败，已降级为浏览器程序化渲染：${run.error}`, 'error')
-      }
+    if (mode === 'liveThree') {
+      // ── 能力三：AI 直写 three.js（无需模型文件，浏览器执行）──
+      job.stage = '生成 three.js 代码'
+      jobLog(job, 'LLM 直接编写 three.js 场景代码…', 'ok')
+      const built = await buildThreeCode(params)
+      codeAsset = built.code
+      generatedBy.llm = built.llm
+      engine = 'live-three'
+      spec = buildSpec(params) // 仅用于元数据 / 标题展示，不参与几何生成
+      spec.title = built.title
+      jobLog(job, `场景代码已生成（${built.code.length} 字符${built.llm ? '，LLM 驱动' : '，内置模板'}）`, 'ok')
     } else {
-      job.stage = '程序化场景'
-      jobLog(job, '未找到 Blender，使用浏览器程序化渲染', 'error')
+      // ── 能力一 classic / 能力二 blenderMcp：都产出 GLB ──
+      if (mode === 'blenderMcp') {
+        job.stage = 'AI 编写 Blender 脚本'
+        jobLog(job, 'LLM 编写 Blender Python 建模脚本…', 'ok')
+        const built = await buildBlenderScript(params)
+        generatedBy.llm = built.llm
+        const scriptPath = path.join(jobDir, 'scene_script.py')
+        await fsp.writeFile(scriptPath, built.code, 'utf8')
+        spec = buildSpec(params)
+        spec.title = built.title
+        if (spec.image) spec.image.path = params.image?.path || null
+        if (spec.model) spec.model.path = params.model?.path || null
+        await fsp.writeFile(specPath, JSON.stringify(spec, null, 2), 'utf8')
+
+        if (blenderExe) {
+          job.stage = '执行 Blender 脚本'
+          jobLog(job, `用 Blender ${version || ''} 执行建模脚本…`, 'ok')
+          const run = await runBlender({
+            exe: blenderExe, scriptPath, glbPath, statusPath,
+            onLog: (entry) => jobLog(job, entry.msg.replace(/^\[blender:(out|err)\]\s*/, ''), entry.level)
+          })
+          if (run.ok) {
+            engine = 'blender-script'
+            glbSize = run.glbSize
+            jobLog(job, `GLB 导出成功：${(glbSize / 1024).toFixed(0)} KB`, 'ok')
+          } else {
+            jobLog(job, `脚本执行失败，降级为程序化场景：${run.error}`, 'error')
+            engine = 'procedural'
+          }
+        } else {
+          jobLog(job, '未找到 Blender，降级为浏览器程序化渲染', 'error')
+          engine = 'procedural'
+        }
+      } else {
+        // 能力一：经典管线（关键词 → spec → 固定生成器）
+        job.stage = '解析提示词'
+        jobLog(job, '开始解析提示词并生成场景规格')
+        spec = buildSpec(params)
+        spec = await llmRefine(spec, {
+          url: process.env.SCENE_LLM_URL,
+          key: process.env.SCENE_LLM_KEY,
+          model: process.env.SCENE_LLM_MODEL
+        })
+        generatedBy.llm = spec.__llmRefined === true
+        delete spec.__llmRefined
+        jobLog(job, `场景规格完成：${spec.objects.length} 个物体，风格 ${spec.style}`)
+        if (spec.image) spec.image.path = params.image?.path || null
+        if (spec.model) spec.model.path = params.model?.path || null
+        await fsp.writeFile(specPath, JSON.stringify(spec, null, 2), 'utf8')
+
+        if (blenderExe) {
+          job.stage = 'Blender 建模'
+          jobLog(job, `调用 Blender ${version || ''} 建模中…`, 'ok')
+          const run = await runBlender({
+            exe: blenderExe, specPath, glbPath, blendPath, statusPath,
+            onLog: (entry) => jobLog(job, entry.msg.replace(/^\[blender:(out|err)\]\s*/, ''), entry.level)
+          })
+          if (run.ok) {
+            engine = 'blender'
+            glbSize = run.glbSize
+            jobLog(job, `GLB 导出成功：${(glbSize / 1024).toFixed(0)} KB`, 'ok')
+          } else {
+            jobLog(job, `Blender 生成失败，降级为浏览器程序化渲染：${run.error}`, 'error')
+            engine = 'procedural'
+          }
+        } else {
+          jobLog(job, '未找到 Blender，使用浏览器程序化渲染', 'error')
+          engine = 'procedural'
+        }
+      }
+
     }
 
-    const cleanSpec = JSON.parse(JSON.stringify(spec))
+    const cleanSpec = JSON.parse(JSON.stringify(spec || {}))
     delete cleanSpec.image?.path
     delete cleanSpec.model?.path
     await fsp.writeFile(path.join(jobDir, 'spec.public.json'), JSON.stringify(cleanSpec, null, 2), 'utf8')
@@ -209,12 +261,15 @@ async function processJob (job, params) {
       id: job.id,
       prompt: params.prompt,
       title: cleanSpec.title || params.prompt.slice(0, 16),
+      mode,
       engine,
-      blenderVersion: engine === 'blender' ? version : null,
+      blenderVersion: engine.startsWith('blender') ? version : null,
+      llmDriven: generatedBy.llm,
       spec: cleanSpec,
       specUrl: `/api/scenes/${job.id}/spec`,
-      glbUrl: engine === 'blender' ? `/api/scenes/${job.id}/glb` : null,
+      glbUrl: engine.startsWith('blender') ? `/api/scenes/${job.id}/glb` : null,
       blendUrl: engine === 'blender' && fs.existsSync(blendPath) ? `/api/scenes/${job.id}/blend` : null,
+      codeUrl: codeAsset ? `/api/scenes/${job.id}/code` : null,
       glbSize
     }
 
@@ -227,6 +282,7 @@ async function processJob (job, params) {
       modelName: params.model?.filename || null
     }
     await fsp.writeFile(path.join(historyDir, `${job.id}.json`), JSON.stringify(record, null, 2), 'utf8')
+    if (codeAsset) await fsp.writeFile(path.join(jobDir, 'scene.js'), codeAsset, 'utf8')
 
     job.status = 'done'
     job.stage = '完成'
@@ -256,6 +312,8 @@ app.get('/api/health', (_req, res) => {
     blenderVersion: exe ? blenderVersion(exe) : null,
     blenderReason: exe ? null : '未找到 blender.exe，可按 README 将便携版放入 blender/ 目录',
     llmConfigured: Boolean(process.env.SCENE_LLM_URL && process.env.SCENE_LLM_KEY),
+    modes: Object.values(MODES),
+    threeVersion,
     guarded: Boolean(process.env.SCENE_ACCESS_PASSWORD),
     limits: {
       maxConcurrent: MAX_CONCURRENT,
@@ -296,6 +354,7 @@ app.post('/api/generate', basicAuth, (req, res) => {
       prompt,
       style: String(req.body?.style || 'cinematic'),
       density: String(req.body?.density || 'balanced'),
+      mode: String(req.body?.mode || 'classic'),
       image: assetMeta(req.files?.image?.[0], 'image'),
       model: assetMeta(req.files?.model?.[0], 'model')
     }
@@ -342,6 +401,7 @@ app.get('/api/scenes', async (_req, res) => {
       createdAt: r.createdAt,
       prompt: r.prompt,
       engine: r.engine,
+      mode: r.mode,
       style: r.style,
       density: r.density,
       objectCount: r.spec?.objects?.length || 0,
@@ -365,7 +425,8 @@ app.get('/api/scenes/:id/:file', (req, res) => {
   const map = {
     glb: ['scene.glb', 'model/gltf-binary'],
     blend: ['scene.blend', 'application/octet-stream'],
-    spec: ['spec.public.json', 'application/json']
+    spec: ['spec.public.json', 'application/json'],
+    code: ['scene.js', 'text/javascript; charset=utf-8']
   }
   const entry = map[file]
   if (!entry) return res.status(404).send('not found')
