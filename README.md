@@ -15,7 +15,8 @@
 ## 快速开始
 
 ```powershell
-cd D:\ai\自制ai应用\网站集成\scene-forge
+git clone https://github.com/shuzhanboke/scene-forge.git
+cd scene-forge
 npm install
 
 # 开发模式（Vite 中间件，改前端代码即时生效）
