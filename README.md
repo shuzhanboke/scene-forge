@@ -207,3 +207,13 @@ Serverless 环境没有 Blender，部署上去会自动走程序化降级，只�
 `data/` 三个子目录都在 gitignore 里，可以随时整体删除，服务会自动重建。
 单次生成产物在 `data/outputs/<jobId>/`：`scene.glb`、`scene.blend`、`spec.json`、
 `spec.public.json`（脱敏，供前端与下载）、`status.json`。
+
+历史列表只读 `data/history/*.json`，所以**没有历史记录的 `outputs` 目录在页面上看不到**
+（早期手工调试留下的产物就是这种）。产物仍可直连 `/api/scenes/<id>/glb` 取到，
+要彻底清掉就删对应目录：
+
+```powershell
+# 列出「有产物但没历史记录」的孤儿目录
+node -e "const fs=require('fs');const o=fs.readdirSync('data/outputs');const h=new Set(fs.readdirSync('data/history').map(f=>f.slice(0,-5)));console.log(o.filter(d=>!h.has(d)).join('\n'))"
+```
+
