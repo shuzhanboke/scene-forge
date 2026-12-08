@@ -1,0 +1,29 @@
+# ---- 依赖 ----
+node_modules/
+
+# ---- 构建产物 ----
+dist/
+.tmp/
+
+# ---- 运行时数据（生成结果、上传、历史）----
+data/uploads/
+data/outputs/
+data/history/
+
+# ---- Blender 便携版（1.3GB，按 README 自行下载，不入库）----
+blender/blender-*/
+blender/*.zip
+
+# ---- 验收截图与调试产物 ----
+.shots/
+
+# ---- 本地环境变量 / 凭据 ----
+.env
+.env.*
+*.key
+*.pem
+
+# ---- 系统杂项 ----
+.DS_Store
+Thumbs.db
+*.log

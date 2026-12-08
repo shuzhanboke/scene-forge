@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Scene Forge — 提示词驱动 3D 场景</title>
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <div id="app">
+      <header class="topbar">
+        <div class="brand">
+          <div class="brand-mark">SF</div>
+          <div>
+            <div class="brand-title">SCENE FORGE</div>
+            <div class="brand-sub">提示词 · 图片 · 模型 → 可编辑 3D 场景</div>
+          </div>
+        </div>
+        <div class="topbar-right">
+          <span id="engine-badge" class="badge badge-idle">引擎检测中</span>
+          <span class="version">v0.1</span>
+        </div>
+      </header>
+
+      <main class="layout">
+        <aside class="panel panel-left">
+          <div class="panel-head">
+            <h2>场景输入</h2>
+            <span class="hint">JOURNEY</span>
+          </div>
+          <div class="journey-steps" id="journey-steps">
+            <span class="journey-step active" data-step="1"><i>1</i>输入意图</span>
+            <span class="journey-step" data-step="2"><i>2</i>生成场景</span>
+            <span class="journey-step" data-step="3"><i>3</i>导出复用</span>
+          </div>
+
+          <section class="block">
+            <label class="label" for="prompt">提示词</label>
+            <textarea id="prompt" rows="5" spellcheck="false" placeholder="例如：赛博朋克风格的城市广场，霓虹灯，雨后地面反光，三个悬浮立方体"></textarea>
+            <div class="chips" id="example-chips">
+              <button class="chip" data-prompt="一座极简风格的白色建筑群，柔和阳光，低多边形">极简建筑</button>
+              <button class="chip" data-prompt="霓虹赛博朋克街道，蓝紫色灯光，雨后反光地面">霓虹街道</button>
+              <button class="chip" data-prompt="宁静的森林空地，几棵树，暖色阳光，薄雾">森林空地</button>
+              <button class="chip" data-prompt="深蓝色太空场景，发光球体和环形轨道，星星背景">太空环轨</button>
+            </div>
+          </section>
+
+          <section class="block grid-2">
+            <div>
+              <label class="label" for="style">视觉风格</label>
+              <select id="style">
+                <option value="cinematic">电影感</option>
+                <option value="lowpoly">低多边形</option>
+                <option value="neon">霓虹发光</option>
+                <option value="clay">黏土质感</option>
+                <option value="wireframe">线框草图</option>
+              </select>
+            </div>
+            <div>
+              <label class="label" for="density">物体密度</label>
+              <select id="density">
+                <option value="sparse">稀疏</option>
+                <option value="balanced" selected>均衡</option>
+                <option value="dense">密集</option>
+              </select>
+            </div>
+          </section>
+
+          <section class="block">
+            <div class="section-title">
+              <span>素材输入</span>
+              <span class="hint">可选</span>
+            </div>
+            <div class="dropzone" id="image-zone" tabindex="0">
+              <input type="file" id="image-input" accept="image/png,image/jpeg,image/webp" hidden />
+              <div class="drop-icon">IMG</div>
+              <div class="drop-text">
+                <strong>图片参考</strong>
+                <span>拖入或点击上传 · PNG / JPG / WEBP</span>
+              </div>
+              <button class="clear-btn" id="image-clear" hidden aria-label="移除图片">×</button>
+            </div>
+            <div class="asset-meta" id="image-meta" hidden></div>
+
+            <div class="dropzone" id="model-zone" tabindex="0">
+              <input type="file" id="model-input" accept=".glb,.gltf,.obj,.fbx" hidden />
+              <div class="drop-icon">3D</div>
+              <div class="drop-text">
+                <strong>3D 模型</strong>
+                <span>拖入或点击上传 · GLB / GLTF / OBJ / FBX</span>
+              </div>
+              <button class="clear-btn" id="model-clear" hidden aria-label="移除模型">×</button>
+            </div>
+            <div class="asset-meta" id="model-meta" hidden></div>
+          </section>
+
+          <section class="block">
+            <label class="switch-row">
+              <input type="checkbox" id="auto-rotate" />
+              <span>自动旋转视角</span>
+            </label>
+            <label class="switch-row">
+              <input type="checkbox" id="show-grid" checked />
+              <span>显示地面网格</span>
+            </label>
+            <label class="switch-row">
+              <input type="checkbox" id="wireframe" />
+              <span>线框模式</span>
+            </label>
+          </section>
+
+          <button id="generate-btn" class="generate-btn">
+            <span class="btn-label">生成场景</span>
+            <span class="btn-spinner" hidden></span>
+          </button>
+          <p class="footnote">Ctrl + Enter 快速生成 · 提示词与素材会保留，可直接微调后重来</p>
+        </aside>
+
+        <section class="viewport-wrap">
+          <div class="viewport-top">
+            <div>
+              <div class="viewport-title" id="scene-title">未生成场景</div>
+              <div class="viewport-sub" id="scene-sub">输入提示词后将在此预览</div>
+            </div>
+            <div class="viewport-actions">
+              <button class="icon-btn" id="share-btn" disabled>复制分享链接</button>
+              <button class="icon-btn" id="regen-btn" disabled>重新生成</button>
+              <button class="icon-btn" id="fit-btn" title="重置视角">⤢ 重置视角</button>
+              <button class="icon-btn" id="download-glb" disabled>导出 GLB</button>
+              <button class="icon-btn" id="download-blend" disabled>导出 BLEND</button>
+              <button class="icon-btn" id="download-spec" disabled>导出 JSON</button>
+            </div>
+          </div>
+          <div class="viewport" id="viewport">
+            <canvas id="scene-canvas"></canvas>
+            <div class="progress-panel" id="progress-panel" hidden>
+              <span class="progress-step active" data-p="0">解析</span>
+              <span class="progress-step" data-p="1">建模</span>
+              <span class="progress-step" data-p="2">导出</span>
+              <span class="progress-step" data-p="3">加载</span>
+            </div>
+            <div class="error-banner" id="error-banner" hidden>
+              <span id="error-text"></span>
+              <button id="retry-btn">重试生成</button>
+            </div>
+            <div class="viewport-overlay" id="viewport-overlay">
+              <div class="empty-state">
+                <div class="empty-glyph">◇</div>
+                <p>场景预览区</p>
+                <span>等待生成指令</span>
+              </div>
+            </div>
+            <div class="engine-strip" id="engine-strip"></div>
+          </div>
+          <div class="viewport-bottom">
+            <span id="status-text">就绪</span>
+            <span id="stats-text">—</span>
+          </div>
+        </section>
+
+        <aside class="panel panel-right">
+          <div class="panel-head">
+            <h2>场景构成</h2>
+            <span class="hint">SPEC</span>
+          </div>
+          <div id="spec-view" class="spec-view">
+            <div class="empty-spec">生成后显示场景结构</div>
+          </div>
+          <div class="panel-head history-head">
+            <h2>历史场景</h2>
+            <span class="hint" id="history-count">0</span>
+          </div>
+          <div id="history-view" class="history-view">
+            <div class="empty-spec">暂无历史记录</div>
+          </div>
+          <div class="panel-head log-head">
+            <h2>生成日志</h2>
+            <span class="hint" id="log-count">0</span>
+          </div>
+          <div id="log-view" class="log-view"></div>
+        </aside>
+      </main>
+    </div>
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>

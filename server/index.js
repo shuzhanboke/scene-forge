@@ -1,0 +1,300 @@
+import express from 'express'
+import multer from 'multer'
+import fs from 'node:fs'
+import fsp from 'node:fs/promises'
+import path from 'node:path'
+import { randomUUID } from 'node:crypto'
+import { fileURLToPath } from 'node:url'
+import { buildSpec, llmRefine } from './sceneSpec.js'
+import { findBlender, blenderVersion, runBlender } from './blenderRunner.js'
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+const dataDir = path.join(root, 'data')
+const uploadDir = path.join(dataDir, 'uploads')
+const outputDir = path.join(dataDir, 'outputs')
+const historyDir = path.join(dataDir, 'history')
+const distDir = path.join(root, 'dist')
+const isProd = process.env.NODE_ENV === 'production'
+
+for (const dir of [uploadDir, outputDir, historyDir, distDir]) fs.mkdirSync(dir, { recursive: true })
+
+const IMAGE_EXT = new Set(['.png', '.jpg', '.jpeg', '.webp'])
+const MODEL_EXT = new Set(['.glb', '.gltf', '.obj', '.fbx'])
+const safeExt = (name) => {
+  const ext = path.extname(name || '').toLowerCase()
+  return /^\.[a-z0-9]{1,5}$/.test(ext) ? ext : ''
+}
+
+const storage = multer.diskStorage({
+  destination: (_req, _file, cb) => cb(null, uploadDir),
+  filename: (_req, file, cb) => cb(null, `${Date.now()}-${randomUUID()}${safeExt(file.originalname)}`)
+})
+const upload = multer({
+  storage,
+  limits: { fileSize: 80 * 1024 * 1024, files: 2 },
+  fileFilter: (_req, file, cb) => {
+    const ext = safeExt(file.originalname)
+    const ok = file.fieldname === 'image' ? IMAGE_EXT.has(ext) : MODEL_EXT.has(ext)
+    cb(ok ? null : new Error(`不支持的文件类型: ${file.originalname}`), ok)
+  }
+})
+
+const jobs = new Map()
+const SILENT_TIMER = 30 * 60 * 1000
+
+function jobLog (job, msg, level = '') {
+  job.logs.push({ msg, level })
+  if (job.logs.length > 400) job.logs.shift()
+}
+
+function assetMeta (file, prefix) {
+  if (!file) return null
+  return {
+    filename: file.originalname,
+    url: `/api/assets/${file.filename}`,
+    path: path.join(uploadDir, file.filename),
+    prefix
+  }
+}
+
+async function processJob (job, params) {
+  try {
+    const jobDir = path.join(outputDir, job.id)
+    await fsp.mkdir(jobDir, { recursive: true })
+
+    job.stage = '解析提示词'
+    jobLog(job, '开始解析提示词并生成场景规格')
+    let spec = buildSpec(params)
+    spec = await llmRefine(spec, {
+      url: process.env.SCENE_LLM_URL,
+      key: process.env.SCENE_LLM_KEY,
+      model: process.env.SCENE_LLM_MODEL
+    })
+    jobLog(job, `场景规格完成：${spec.objects.length} 个物体，风格 ${spec.style}`)
+
+    const specPath = path.join(jobDir, 'spec.json')
+    const glbPath = path.join(jobDir, 'scene.glb')
+    const blendPath = path.join(jobDir, 'scene.blend')
+    const statusPath = path.join(jobDir, 'status.json')
+
+    if (spec.image) spec.image.path = params.image?.path || null
+    if (spec.model) spec.model.path = params.model?.path || null
+    await fsp.writeFile(specPath, JSON.stringify(spec, null, 2), 'utf8')
+
+    const blenderExe = findBlender()
+    const version = blenderVersion(blenderExe)
+    let engine = 'procedural'
+    let glbSize = 0
+
+    if (blenderExe) {
+      job.stage = 'Blender 建模'
+      jobLog(job, `调用 Blender ${version || ''} 建模中…`, 'ok')
+      const run = await runBlender({
+        exe: blenderExe,
+        specPath,
+        glbPath,
+        blendPath,
+        statusPath,
+        onLog: (entry) => jobLog(job, entry.msg.replace(/^\[blender:(out|err)\]\s*/, ''), entry.level)
+      })
+      run.logs = []
+      if (run.ok) {
+        engine = 'blender'
+        glbSize = run.glbSize
+        job.stage = '导出 GLB 完成'
+        jobLog(job, `GLB 导出成功：${(glbSize / 1024).toFixed(0)} KB`, 'ok')
+      } else {
+        job.stage = '程序化场景'
+        jobLog(job, `Blender 生成失败，已降级为浏览器程序化渲染：${run.error}`, 'error')
+      }
+    } else {
+      job.stage = '程序化场景'
+      jobLog(job, '未找到 Blender，使用浏览器程序化渲染', 'error')
+    }
+
+    const cleanSpec = JSON.parse(JSON.stringify(spec))
+    delete cleanSpec.image?.path
+    delete cleanSpec.model?.path
+    await fsp.writeFile(path.join(jobDir, 'spec.public.json'), JSON.stringify(cleanSpec, null, 2), 'utf8')
+
+    job.result = {
+      id: job.id,
+      prompt: params.prompt,
+      engine,
+      blenderVersion: engine === 'blender' ? version : null,
+      spec: cleanSpec,
+      specUrl: `/api/scenes/${job.id}/spec`,
+      glbUrl: engine === 'blender' ? `/api/scenes/${job.id}/glb` : null,
+      blendUrl: engine === 'blender' && fs.existsSync(blendPath) ? `/api/scenes/${job.id}/blend` : null,
+      glbSize
+    }
+
+    const record = {
+      ...job.result,
+      createdAt: new Date().toISOString(),
+      style: params.style,
+      density: params.density,
+      imageName: params.image?.filename || null,
+      modelName: params.model?.filename || null
+    }
+    await fsp.writeFile(path.join(historyDir, `${job.id}.json`), JSON.stringify(record, null, 2), 'utf8')
+
+    job.status = 'done'
+    job.stage = '完成'
+    jobLog(job, '任务完成', 'ok')
+
+    setTimeout(() => jobs.delete(job.id), SILENT_TIMER).unref()
+  } catch (err) {
+    job.status = 'error'
+    job.stage = '失败'
+    job.error = err.message
+    jobLog(job, `任务失败：${err.message}`, 'error')
+    setTimeout(() => jobs.delete(job.id), SILENT_TIMER).unref()
+  }
+}
+
+const app = express()
+app.disable('x-powered-by')
+app.use('/api/assets', express.static(uploadDir, { fallthrough: false, index: false }))
+
+app.get('/api/health', (_req, res) => {
+  const exe = findBlender()
+  res.json({
+    ok: true,
+    blenderAvailable: Boolean(exe),
+    blenderPath: exe,
+    blenderVersion: exe ? blenderVersion(exe) : null,
+    blenderReason: exe ? null : '未找到 blender.exe，可按 README 将便携版放入 blender/ 目录',
+    llmConfigured: Boolean(process.env.SCENE_LLM_URL && process.env.SCENE_LLM_KEY)
+  })
+})
+
+app.post('/api/generate', (req, res) => {
+  upload.fields([{ name: 'image', maxCount: 1 }, { name: 'model', maxCount: 1 }])(req, res, (err) => {
+    if (err) return res.status(400).json({ error: err.message })
+    const prompt = String(req.body?.prompt || '').trim()
+    if (!prompt) return res.status(400).json({ error: '提示词不能为空' })
+    if (prompt.length > 2000) return res.status(400).json({ error: '提示词不能超过 2000 字符' })
+
+    const id = `${Date.now()}-${randomUUID().slice(0, 8)}`
+    const job = {
+      id,
+      status: 'running',
+      stage: '排队中',
+      logs: [],
+      result: null,
+      error: null
+    }
+    jobs.set(id, job)
+
+    const params = {
+      prompt,
+      style: String(req.body?.style || 'cinematic'),
+      density: String(req.body?.density || 'balanced'),
+      image: assetMeta(req.files?.image?.[0], 'image'),
+      model: assetMeta(req.files?.model?.[0], 'model')
+    }
+    jobLog(job, `任务已创建 ${id}`)
+    res.json({ jobId: id })
+
+    setImmediate(() => processJob(job, params))
+  })
+})
+
+app.get('/api/jobs/:id', (req, res) => {
+  const job = jobs.get(req.params.id)
+  if (!job) return res.status(404).json({ error: '任务不存在或已过期' })
+  res.json({
+    id: job.id,
+    status: job.status,
+    stage: job.stage,
+    logs: job.logs,
+    error: job.error,
+    result: job.result
+  })
+})
+
+async function readHistoryRecord (id) {
+  if (!/^[a-zA-Z0-9-]+$/.test(id)) return null
+  try {
+    return JSON.parse(await fsp.readFile(path.join(historyDir, `${id}.json`), 'utf8'))
+  } catch {
+    return null
+  }
+}
+
+app.get('/api/scenes', async (_req, res) => {
+  try {
+    const files = await fsp.readdir(historyDir)
+    const records = await Promise.all(files.filter((f) => f.endsWith('.json')).map((f) => readHistoryRecord(f.slice(0, -5))))
+    const list = records.filter(Boolean).sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt))).slice(0, 30)
+    res.json({ count: list.length, scenes: list.map((r) => ({
+      id: r.id,
+      createdAt: r.createdAt,
+      prompt: r.prompt,
+      engine: r.engine,
+      style: r.style,
+      density: r.density,
+      objectCount: r.spec?.objects?.length || 0,
+      imageName: r.imageName,
+      modelName: r.modelName
+    })) })
+  } catch (err) {
+    res.status(500).json({ error: err.message })
+  }
+})
+
+app.get('/api/scenes/:id/result', async (req, res) => {
+  const record = await readHistoryRecord(req.params.id)
+  if (!record) return res.status(404).json({ error: '场景不存在' })
+  res.json(record)
+})
+
+app.get('/api/scenes/:id/:file', (req, res) => {
+  const { id, file } = req.params
+  if (!/^[a-zA-Z0-9-]+$/.test(id)) return res.status(400).send('bad id')
+  const map = {
+    glb: ['scene.glb', 'model/gltf-binary'],
+    blend: ['scene.blend', 'application/octet-stream'],
+    spec: ['spec.public.json', 'application/json']
+  }
+  const entry = map[file]
+  if (!entry) return res.status(404).send('not found')
+  const target = path.join(outputDir, id, entry[0])
+  if (!fs.existsSync(target)) return res.status(404).send('not found')
+  res.type(entry[1]).sendFile(target)
+})
+
+if (isProd) {
+  app.use(express.static(distDir, { index: false }))
+  app.use((req, res) => {
+    if (req.path.startsWith('/api/')) return res.status(404).json({ error: 'not found' })
+    res.sendFile(path.join(distDir, 'index.html'))
+  })
+} else {
+  const { createServer } = await import('vite')
+  const vite = await createServer({
+    root,
+    server: { middlewareMode: true },
+    appType: 'custom'
+  })
+  app.use(vite.middlewares)
+  app.use(async (req, res, next) => {
+    if (req.method !== 'GET' || req.path.startsWith('/api/')) return next()
+    try {
+      const htmlPath = path.join(root, 'index.html')
+      let html = await fsp.readFile(htmlPath, 'utf8')
+      html = await vite.transformIndexHtml(req.originalUrl, html)
+      res.status(200).set({ 'Content-Type': 'text/html; charset=utf-8' }).end(html)
+    } catch (err) {
+      vite.ssrFixStacktrace(err)
+      next(err)
+    }
+  })
+}
+
+const port = Number(process.env.PORT || 8787)
+app.listen(port, () => {
+  console.log(`[scene-forge] http://localhost:${port}`)
+  console.log(`[scene-forge] blender: ${findBlender() || 'not found (程序化降级)'}`)
+})
