@@ -22,6 +22,31 @@ ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMwThB52TuGBgH3GnyEe+YDpOsvLS2mc/DjAiELMjxyI
 3. 选 **Home Region**。推荐 `日本东部 (Tokyo)` / `新加坡` / `韩国中部` —— 免费 ARM
    在这几个区通常有容量。**Home Region 创建后不可更改**，选好再继续。
 
+### 登录 cloud.oracle.com 卡住时（邮箱密码都对也进不去）
+
+登录页要填**三项**，不是「邮箱 + 密码」两项：
+
+| 栏位 | 填什么 |
+|---|---|
+| Cloud Account Name / Tenancy | **注册时自己起的云账号名/租户名**，不是邮箱 |
+| Username | 注册邮箱（如 `xxxx@qq.com`） |
+| Password | 登录密码 |
+
+最常见的错：第一栏也填了邮箱 → Oracle 把你带到错误的租户/身份域，后面再对也过不去。
+**租户名只在注册成功后的激活邮件里**：搜标题含 `activate your account` / `Cloud Console` /
+`oracle` 的邮件（收件箱 + 垃圾箱都找），邮件里的 `Cloud Account` / `Tenancy` 就是它。
+
+其它按官方排障依次试（https://docs.oracle.com/en-us/iaas/Content/GSG/Tasks/signinginIdentityDomain.htm）：
+
+1. **激活链接点了吗**：没点激活邮件里的链接，账号未激活，密码再对也登不进。
+2. **清缓存 / 换浏览器**：官方明确说旧缓存会导致登录失败；Chrome 清 `oracle.com`
+   缓存或用全新无痕窗口。**Firefox 无痕模式官方不支持**（会存不下登录信息）。
+3. **多次失败会锁定**：等 10–15 分钟再试，或用登录页 `Forgot Password?` 重置。
+4. **免费账号要走 Live Chat**：官方写明免费层的登录/MFA 问题自助工单走不通，用官网右下角
+   **Live Chat** → Chat with Oracle Sales → Get Support → *Cloud Infrastructure (OCI)
+   including Free Trial* → **Cloud Support Chat**。
+5. 还卡住就把登录页**报错原文**发我（**别再发密码**——你之前发过的那组请立刻改掉）。
+
 ## 阶段二：创建实例
 
 1. 控制台左上角 ☰ → **Compute** → **Instances** → **Create Instance**。
@@ -72,6 +97,17 @@ HTTPS 由 Cloudflare 边缘终止，源站只需 80，不用在实例上装证�
 2. **换区域**：东京 / 新加坡 / 首尔 / 凤凰城 / 阿什本轮流试（Home Region 不变，
    但可以在其它区创建实例；注意跨区流量与后续管理）。
 3. **定时重试**：控制台反复点创建，或凌晨时段成功率更高；也可用 OCI CLI 循环重试。
+
+### 关于 Blender 版本（部署后我怎么验收）
+
+- 部署脚本在 ARM 上装的是 **Blender 5.1.0**（社区 lfdevs 构建，glibc 2.28 适配 Ubuntu 22.04）；
+  项目 README 说只在 **5.2.x** 验证过，但 ARM 版并没有 5.2.x 的官方/社区构建，所以 5.1.0
+  是 ARM 唯一现实选择。项目代码用到的 API（`primitive_cylinder_add(radius=)`、
+  `primitive_cone_add(radius1/radius2)`、`BLENDER_EEVEE_NEXT` 回退、`export_apply=False`）
+  在 5.1 与 5.2 两边都兼容，不会散架。
+- 验收时我会先看 `GET /api/health` 的 `blenderVersion` 和 `engine`，再跑一次经典管线生成，
+  用 `npm run smoke` 确认 `status=done` 且导出 GLB。若 5.1 真出现材质/几何异常，
+  再考虑改用 x86 机器装 5.2.x（脚本已支持 x86_64 自动选官方 5.1 包，改一行版本即可升到 5.2）。
 
 ---
 
