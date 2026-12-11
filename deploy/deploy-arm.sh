@@ -10,7 +10,8 @@
 #   3. clone 私有/公开仓库到 ~/scene-forge，npm ci + npm run build
 #   4. 写 .env（端口、Blender 路径、护栏；访问口令留空=公开）
 #   5. 生成 systemd 服务，开机自启 + 崩溃自动重启
-#   6. 起服务并打印 /api/health 结果
+#   6. 装 nginx 反代 80 → 127.0.0.1:8787（便于 Cloudflare 橙云 A 记录回源，TLS 由 CF 边缘终止）
+#   7. 起服务并打印 /api/health 结果
 #
 # 不做：不改 DNS、不碰其它站点、不上传任何密钥。DNS 切换在验收通过后单独做。
 
@@ -115,10 +116,44 @@ need_sudo systemctl enable "$SERVICE"
 need_sudo systemctl restart "$SERVICE"
 sleep 3
 
-say "7. 本机健康检查"
+say "7. 安装 nginx 反代 80 → 127.0.0.1:${PORT}（供 Cloudflare 橙云 A 记录回源）"
+if ! command -v nginx >/dev/null 2>&1; then
+  need_sudo apt-get install -y nginx
+fi
+NGINX_CONF="/etc/nginx/sites-available/${SERVICE}"
+need_sudo tee "$NGINX_CONF" >/dev/null <<EOF
+server {
+    listen 80 default_server;
+    listen [::]:80 default_server;
+    server_name _;
+    client_max_body_size 200M;  # 应用侧 80MB×2 文件，留余量
+    location / {
+        proxy_pass http://127.0.0.1:${PORT};
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_read_timeout 300s;  # 生成最长 180s，留余量
+        proxy_send_timeout 300s;
+    }
+}
+EOF
+need_sudo ln -sf "$NGINX_CONF" /etc/nginx/sites-enabled/scene-forge
+# 移除 nginx 默认站点，避免 default_server 冲突
+need_sudo rm -f /etc/nginx/sites-enabled/default
+need_sudo nginx -t
+need_sudo systemctl enable nginx
+need_sudo systemctl restart nginx
+
+say "8. 本机健康检查（直连 ${PORT} 与经 nginx 的 80 都测）"
 curl -fsS "http://127.0.0.1:${PORT}/api/health" | python3 -m json.tool || {
-  echo "健康检查失败，查看日志："; tail -50 "$APP_DIR/logs/app.log"; exit 1;
+  echo "健康检查失败（直连），查看日志："; tail -50 "$APP_DIR/logs/app.log"; exit 1;
+}
+echo "--- 经 nginx(:80) ---"
+curl -fsS "http://127.0.0.1/api/health" | python3 -m json.tool || {
+  echo "健康检查失败（nginx 反代），检查 nginx 配置："; need_sudo tail -50 /var/log/nginx/error.log; exit 1;
 }
 echo
-echo "✅ 部署完成。服务在 0.0.0.0:${PORT} 运行，systemd 自启已开。"
-echo "下一步：验收通过后，把 scene.shuzhan.one 的 DNS 指向本机公网 IP（灰云 A 记录或 CF Tunnel）。"
+echo "✅ 部署完成。服务在 0.0.0.0:${PORT} 运行，nginx 把 80 反代到本服务，systemd/nginx 自启均已开。"
+echo "下一步：验收通过后，把 scene.shuzhan.one 改成 A 记录 → 本机公网 IP（橙云代理，TLS 由 Cloudflare 边缘终止；安全组需放行 80/443）。"
