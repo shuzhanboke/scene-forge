@@ -5,7 +5,7 @@
 #   bash deploy/deploy-arm.sh
 #
 # 它做这些事（全部幂等，可重复跑）：
-#   1. 安装 Node 20（若系统版本过低）+ 基础工具
+#   1. 安装 Node 20.19+（Vite 7 要求）+ 基础工具与 Blender 无头运行库
 #   2. 下载原生 aarch64 Blender（社区构建 lfdevs/blender-linux-arm64 v5.1.0，glibc 2.28）
 #   3. clone 私有/公开仓库到 ~/scene-forge，npm ci + npm run build
 #   4. 写 .env（端口、Blender 路径、护栏；访问口令留空=公开）
@@ -38,12 +38,16 @@ if [ "$(uname -m)" != "aarch64" ] && [ "$(uname -m)" != "arm64" ]; then
   echo "⚠️ 本脚本针对 ARM64；x86_64 请把 BLENDER_ASSET 换成官方 linux-x64 包。"
 fi
 
-say "1. 安装基础工具"
+say "1. 安装基础工具（含 Blender 无头运行所需的 X/GL 运行库）"
 need_sudo apt-get update -y
-need_sudo apt-get install -y curl wget xz-utils tar ca-certificates git build-essential
+need_sudo apt-get install -y curl wget xz-utils tar ca-certificates git build-essential \
+  libgl1 libxrender1 libxi6 libxext6 libsm6 libice6 libfontconfig1 libfreetype6
 
-say "2. 安装 Node 20（若不存在或版本 < 20）"
-if ! command -v node >/dev/null 2>&1 || [ "$(node -v | sed 's/v\([0-9]*\).*/\1/')" -lt 20 ]; then
+say "2. 安装 Node 20.19+（Vite 7 要求；版本过低则从 NodeSource 重装）"
+NODE_MAJOR="$(node -v 2>/dev/null | sed 's/v\([0-9]*\).*/\1/' || true)"
+NODE_MINOR="$(node -v 2>/dev/null | sed 's/v[0-9]*\.\([0-9]*\).*/\1/' || true)"
+if [ -z "$NODE_MAJOR" ] || [ "$NODE_MAJOR" -lt 20 ] || \
+   { [ "$NODE_MAJOR" -eq 20 ] && [ "${NODE_MINOR:-0}" -lt 19 ]; }; then
   curl -fsSL https://deb.nodesource.com/setup_20.x | need_sudo -E bash -
   need_sudo apt-get install -y nodejs
 fi
