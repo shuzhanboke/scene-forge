@@ -77,8 +77,13 @@ HTTPS 由 Cloudflare 边缘终止，源站只需 80，不用在实例上装证�
 
 ## 公网访问与 DNS（实例跑起来之后我做，先记在这里）
 
-现状：`scene.shuzhan.one` 是 Cloudflare 隧道 CNAME（`...cfargotunnel.com`），
-本机隧道关掉就 502。目标：改指向这台常开的 Oracle 实例，彻底消除关机即 502。
+现状（2026-12-11 实测 CF API）：`scene.shuzhan.one` 是**橙云代理的 CNAME**
+→ `3f1b99ba-0c70-4bee-9407-9284a23d8e69.cfargotunnel.com`，本机隧道关掉就 502。
+目标：改成**橙云 A 记录 → Oracle 公网 IP**，仍由 Cloudflare 终止 TLS，彻底消除关机即 502。
+
+DNS 切换我用 `deploy/cutover-dns.py <公网IP>` 一条命令完成（读本机
+`site-ops/config/credentials.json` 的 CF token，已实测有效；会 PATCH 现有记录并回读验证）。
+回滚：`python deploy/cutover-dns.py --rollback 3f1b99ba-0c70-4bee-9407-9284a23d8e69.cfargotunnel.com`。
 
 两种方案，验收通过后二选一：
 
