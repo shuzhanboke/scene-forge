@@ -28,7 +28,9 @@ export function findBlender () {
   for (const exe of candidates()) {
     try {
       if (exe === 'blender') {
-        const res = spawnSync('where', ['blender'], { encoding: 'utf8', timeout: 3000 })
+        // Windows 用 where，Linux/macOS 用 which（PATH 里查找可执行文件）。
+        const finder = process.platform === 'win32' ? 'where' : 'which'
+        const res = spawnSync(finder, ['blender'], { encoding: 'utf8', timeout: 3000 })
         if (res.status === 0 && res.stdout.trim()) return res.stdout.trim().split(/\r?\n/)[0]
         continue
       }
