@@ -4,9 +4,12 @@
 # 用法（在实例上，作为有 sudo 权限的用户执行）：
 #   bash deploy/deploy-arm.sh
 #
+# 支持 aarch64/arm64 与 x86_64（自动按 uname -m 选择 Blender 包，两者都带 SHA256 校验）。
+#
 # 它做这些事（全部幂等，可重复跑）：
 #   1. 安装 Node 20.19+（Vite 7 要求）+ 基础工具与 Blender 无头运行库
-#   2. 下载原生 aarch64 Blender（社区构建 lfdevs/blender-linux-arm64 v5.1.0，glibc 2.28）
+#   2. 下载原生 Blender：ARM 用社区构建 lfdevs/blender-linux-arm64 v5.1.0（glibc 2.28），
+#      x86_64 用 Blender 官方 blender-5.1.0-linux-x64.tar.xz
 #   3. clone 私有/公开仓库到 ~/scene-forge，npm ci + npm run build
 #   4. 写 .env（端口、Blender 路径、护栏；访问口令留空=公开）
 #   5. 生成 systemd 服务，开机自启 + 崩溃自动重启
@@ -21,8 +24,12 @@ REPO_URL="${REPO_URL:-https://github.com/shuzhanboke/scene-forge.git}"
 APP_DIR="${APP_DIR:-$HOME/scene-forge}"
 BLENDER_VER="${BLENDER_VER:-5.1.0}"
 BLENDER_TAG="${BLENDER_TAG:-v5.1.0}"
-BLENDER_ASSET="blender-5.1.0-git20260325.ae6d847d66fa-aarch64.tar.gz"
-BLENDER_SHA="a4927219950566af13572e72f31b5bcb8baf87190ee86a26e2572ce7fd059793"
+# ARM 社区构建（glibc 2.28，适配 Ubuntu 22.04）
+BLENDER_ASSET_ARM="blender-5.1.0-git20260325.ae6d847d66fa-aarch64.tar.gz"
+BLENDER_SHA_ARM="a4927219950566af13572e72f31b5bcb8baf87190ee86a26e2572ce7fd059793"
+# x86_64 官方构建，SHA 来自 https://download.blender.org/release/Blender5.1/blender-5.1.0.sha256
+BLENDER_ASSET_X64="blender-5.1.0-linux-x64.tar.xz"
+BLENDER_SHA_X64="7f2475990613c8d4c7ac5697803fcf40d09541c1fd8c23936f4b07a169a920c7"
 PORT="${PORT:-8787}"
 SERVICE="scene-forge"
 
@@ -33,10 +40,23 @@ need_sudo() {
 
 say "0. 系统检查"
 . /etc/os-release
-echo "OS: $PRETTY_NAME / $(uname -m)"
-if [ "$(uname -m)" != "aarch64" ] && [ "$(uname -m)" != "arm64" ]; then
-  echo "⚠️ 本脚本针对 ARM64；x86_64 请把 BLENDER_ASSET 换成官方 linux-x64 包。"
-fi
+ARCH="$(uname -m)"
+echo "OS: $PRETTY_NAME / $ARCH"
+case "$ARCH" in
+  aarch64|arm64)
+    BLENDER_URL="https://github.com/lfdevs/blender-linux-arm64/releases/download/${BLENDER_TAG}/${BLENDER_ASSET_ARM}"
+    BLENDER_ASSET="$BLENDER_ASSET_ARM"
+    BLENDER_SHA="$BLENDER_SHA_ARM"
+    ;;
+  x86_64|amd64)
+    BLENDER_URL="https://download.blender.org/release/Blender5.1/${BLENDER_ASSET_X64}"
+    BLENDER_ASSET="$BLENDER_ASSET_X64"
+    BLENDER_SHA="$BLENDER_SHA_X64"
+    ;;
+  *)
+    echo "不支持的架构 $ARCH（仅支持 aarch64/arm64 与 x86_64）"; exit 1
+    ;;
+esac
 
 say "1. 安装基础工具（含 Blender 无头运行所需的 X/GL 运行库）"
 need_sudo apt-get update -y
@@ -53,15 +73,14 @@ if [ -z "$NODE_MAJOR" ] || [ "$NODE_MAJOR" -lt 20 ] || \
 fi
 echo "Node: $(node -v) / npm: $(npm -v)"
 
-say "3. 下载并校验原生 aarch64 Blender v${BLENDER_VER}"
+say "3. 下载并校验原生 Blender v${BLENDER_VER}（$ARCH）"
 if [ ! -x "$HOME/blender/blender" ]; then
   mkdir -p "$HOME/blender"
   cd "$HOME/blender"
-  URL="https://github.com/lfdevs/blender-linux-arm64/releases/download/${BLENDER_TAG}/${BLENDER_ASSET}"
-  echo "下载 $URL"
-  wget -q --show-progress -O "$BLENDER_ASSET" "$URL"
+  echo "下载 $BLENDER_URL"
+  wget -q --show-progress -O "$BLENDER_ASSET" "$BLENDER_URL"
   echo "$BLENDER_SHA  $BLENDER_ASSET" | sha256sum -c -
-  tar -xzf "$BLENDER_ASSET"
+  tar -xf "$BLENDER_ASSET"
   # 解压后可能是一层带版本号的目录，也可能是顶层就叫 blender/blender。
   # 找到其中的 blender 可执行文件，确保 ~/blender/blender 指向它（且不覆盖真实文件）。
   BIN=$(find . -maxdepth 4 -type f -name blender -perm -u+x | head -1)
