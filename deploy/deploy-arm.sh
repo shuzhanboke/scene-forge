@@ -62,10 +62,17 @@ if [ ! -x "$HOME/blender/blender" ]; then
   wget -q --show-progress -O "$BLENDER_ASSET" "$URL"
   echo "$BLENDER_SHA  $BLENDER_ASSET" | sha256sum -c -
   tar -xzf "$BLENDER_ASSET"
-  # 解压后可能是一层带版本号的目录，找到其中的 blender 可执行文件并链接到 ~/blender/blender
-  BIN=$(find . -maxdepth 3 -type f -name blender -perm -u+x | head -1)
+  # 解压后可能是一层带版本号的目录，也可能是顶层就叫 blender/blender。
+  # 找到其中的 blender 可执行文件，确保 ~/blender/blender 指向它（且不覆盖真实文件）。
+  BIN=$(find . -maxdepth 4 -type f -name blender -perm -u+x | head -1)
   if [ -z "$BIN" ]; then echo "未找到 blender 可执行文件"; exit 1; fi
-  if [ "$BIN" != "./blender" ]; then ln -sf "$(pwd)/${BIN#./}" ./blender; fi
+  ABS_BIN="$(pwd)/${BIN#./}"
+  if [ -x "$HOME/blender/blender" ] && [ ! -L "$HOME/blender/blender" ]; then
+    # tarball 顶层就是 blender/blender（真实文件），直接用，别建自引用软链
+    echo "blender 已就位：$HOME/blender/blender"
+  elif [ "$ABS_BIN" != "$HOME/blender/blender" ]; then
+    ln -sfn "$ABS_BIN" "$HOME/blender/blender"
+  fi
 fi
 echo "Blender: $HOME/blender/blender"
 "$HOME/blender/blender" --version | head -2
