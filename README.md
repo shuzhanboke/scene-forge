@@ -68,15 +68,35 @@ blender/blender-5.2.5-windows-x64/blender.exe
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | `GET` | `/api/health` | Blender 可用性、版本、LLM 是否配置 |
-| `POST` | `/api/generate` | multipart：`prompt`、`style`、`density`、`image`、`model` → `{ jobId }` |
+| `POST` | `/api/generate` | multipart：`prompt`、`style`、`density`、`mode`、`projectId`、`image`、`model` → `{ jobId }` |
 | `GET` | `/api/jobs/:id` | 轮询任务：`status` / `stage` / `logs` / `result` |
-| `GET` | `/api/scenes` | 历史列表（最近 30 条） |
+| `GET` | `/api/scenes` | 历史列表（最近 30 条）；带 `?project=<id>` 只列该项目 |
 | `GET` | `/api/scenes/:id/result` | 单条历史完整结果 |
-| `GET` | `/api/scenes/:id/glb` \| `/blend` \| `/spec` | 下载产物 |
+| `POST` | `/api/scenes/:id/feedback` | 评分：`{ rating: "good" \| "bad" \| null, note? }` |
+| `GET` | `/api/scenes/:id/glb` \| `/blend` \| `/spec` \| `/code` | 下载产物 |
+| `GET` | `/api/projects` | 项目列表（含共享色板、风格、素材与场景数） |
+| `POST` | `/api/projects` | 新建项目：`{ name, style, density, palette[], notes? }` |
+| `GET` `PATCH` `DELETE` | `/api/projects/:id` | 项目详情 / 修改 / 删除（删除不删场景） |
+| `GET` | `/api/insights` | 质量洞察：好评率、按模式/风格分布、优质与待优化样本 |
 | `GET` | `/api/assets/:file` | 上传的原始素材 |
 
 生成是异步的：`POST /api/generate` 立刻返回 `jobId`，前端每 700ms 轮询 `/api/jobs/:id`，
 任务在内存里保留 30 分钟。
+
+### 项目与质量反馈
+
+这是让「多次生成」收敛成「一套画风」的两块结构，缺一块产品就退回成一次性玩具。
+
+- **项目**（`data/projects/<id>.json`）承载共享资产：`style`、`density`、`palette`（至少 3 色才生效）、
+  参考图 / 参考模型。生成时带 `projectId`，服务端把色板作为覆盖项传进 `buildSpec`，
+  因此同一项目下的场景配色不会随提示词漂移；本次没上传素材时自动复用项目的参考素材。
+- **反馈**写回历史记录本身的 `feedback` 字段（`rating` + `note`），不额外建表。
+  `/api/insights` 扫最近 300 条历史聚合：好评率、按模式/风格分组表现、可一键套用的优质样本，
+  以及需要避开的差评组合。
+
+> 边界：项目与反馈都落在本地 `data/` 目录。部署到无持久磁盘的环境时，这两类数据不会跨重启保留，
+> 需要接对象存储或数据库（与历史记录同一约束）。
+
 
 ### 三种生成能力与 LLM
 
@@ -129,24 +149,58 @@ npm start
 
 ## 目录
 
+分层约定：**路由只做协议转换，业务在 pipelines/runner，落盘只在 storage**。
+新增一种生成能力 = 在 `server/pipelines/` 加一个文件并在 `pipelines/index.js` 注册，主流程不用改。
+
 ```
 scene-forge/
 ├─ index.html            单页 UI（左：输入与旅程；中：3D 视口；右：规格与历史）
 ├─ src/
-│  ├─ main.js            three.js 渲染、程序化建模降级、任务轮询、历史与导出
+│  ├─ main.js            装配入口：事件绑定 + 启动 + 动画循环
+│  ├─ core/
+│  │  ├─ state.js        全局状态（字段显式声明，不动态挂属性）
+│  │  ├─ dom.js          DOM 访问与 UI 反馈（log / step / progress / busy）
+│  │  └─ api.js          后端接口唯一入口，统一错误转换
+│  ├─ viewer/
+│  │  ├─ scene.js        渲染器/相机/控制器/灯光/环境贴图/root/resize
+│  │  ├─ loaders.js      GLB / OBJ / 贴图加载，上传模型居中贴地
+│  │  ├─ builders.js     按 spec 程序化构建几何（降级路径）
+│  │  └─ result-view.js  showResult：GLB 加载 / 代码执行 / 程序化构建
+│  ├─ features/
+│  │  ├─ upload.js       图片与模型上传区（点击/键盘/拖拽）
+│  │  ├─ generate.js     模式切换、提交任务、轮询进度
+│  │  ├─ history.js      历史列表、载入、引擎徽标、评分标记
+│  │  ├─ projects.js     项目选择/新建/编辑、共享资产展示与继承
+│  │  ├─ feedback.js     好评/差评、质量洞察与优质样本
+│  │  ├─ spec-view.js    右侧场景构成面板
+│  │  └─ health.js       后端能力探测
 │  └─ style.css
 ├─ server/
-│  ├─ index.js           Express：上传、任务队列、历史、静态托管、Vite 中间件
-│  ├─ config.js          三种生成能力的定义与模式归一化
+│  ├─ index.js           入口：只做 ensureDirs + listen
+│  ├─ app.js             Express 装配（JSON 解析 + API + 静态托管 / Vite 中间件）
+│  ├─ config.js          全站唯一配置源（.env 加载、路径、护栏、LLM、模式）
+│  ├─ routes/api.js      所有 /api 路由，只做协议转换与校验
+│  ├─ guard.js           公网护栏：并发 / 冷却 / 配额 / Basic 鉴权
+│  ├─ storage.js         仓储层：历史、产物、配额、脱敏 spec
+│  ├─ projects.js        项目仓储：共享色板/风格/素材、场景归属
+│  ├─ insights.js        质量反馈聚合与评分写入
+│  ├─ jobs.js            任务注册表（上限淘汰 + TTL 清理）
+│  ├─ runner.js          与模式无关的公共流程：建目录→管线→落盘→写历史→归入项目
+│  ├─ pipelines/
+│  │  ├─ index.js        管线注册表与统一契约
+│  │  ├─ classic.js      能力一：spec → Blender → GLB
+│  │  ├─ blender-mcp.js  能力二：LLM 写 Blender 脚本 → GLB
+│  │  └─ live-three.js   能力三：LLM 写 three.js 代码
 │  ├─ aiClient.js        OpenAI 兼容 LLM 客户端（超时降级）
 │  ├─ sceneSpec.js       提示词 → 场景规格（规则引擎 + 可选 LLM 精修）
-│  ├─ blenderScript.js   LLM 写 Blender 建模脚本（能力二，内置模板兜底）
-│  ├─ liveThree.js       LLM 写 three.js 场景代码（能力三，内置模板兜底）
+│  ├─ blenderScript.js   LLM 写 Blender 建模脚本（内置模板兜底）
+│  ├─ liveThree.js       LLM 写 three.js 场景代码（内置模板兜底）
 │  └─ blenderRunner.js   探测 Blender、跑无头脚本、收集日志
 ├─ blender/
 │  ├─ generate_scene.py  spec.json → scene.glb + scene.blend（能力一，Blender 5.2）
 │  └─ run_script.py      执行 LLM 写的 Python 建模脚本 → scene.glb（能力二）
 ├─ scripts/
+│  ├─ check.mjs          全量语法检查（递归遍历 server / src / scripts）
 │  ├─ build.js           Vite 构建（把 TEMP 指到 .tmp，规避 Windows 权限问题）
 │  ├─ start.js           生产启动（跨平台设置 NODE_ENV）
 │  ├─ smoke-generate.mjs 端到端冒烟：提交任务并轮询到结束
@@ -154,8 +208,12 @@ scene-forge/
 │  ├─ mock-llm.mjs       假 LLM 端点（成功 / --fail 两模式），验证 LLM 精修与回退
 │  ├─ probe-ui.mjs       DOM 体检：历史列表、规格面板、按钮可用性、遮罩状态
 │  └─ screenshot.mjs     Playwright 截图 + 运行时错误采集
-└─ data/                 uploads / outputs / history（运行时生成，不入库）
+└─ data/                 uploads / outputs / history / projects（运行时生成，不入库）
 ```
+
+构建产物做了分包：`three` 单独成块（约 828 KB，长期缓存），业务代码约 20 KB，
+迭代时用户只需重新下载业务块。
+
 
 ## 上传的模型怎么进场景
 
@@ -270,7 +328,7 @@ ingress 里 `scene.shuzhan.one → http://127.0.0.1:8787`，DNS 是灰云 CNAME 
 
 ### 公网护栏（必读）
 
-挂到公网后，任何拿到链接的人都能让本机跑 Blender。`server/index.js` 里做了三层限制，
+挂到公网后，任何拿到链接的人都能让本机跑 Blender。`server/guard.js` 里做了三层限制，
 默认值可在 `.env` 里改：
 
 | 变量 | 默认 | 作用 |
@@ -284,7 +342,7 @@ ingress 里 `scene.shuzhan.one → http://127.0.0.1:8787`，DNS 是灰云 CNAME 
 
 ## 数据与清理
 
-`data/` 三个子目录都在 gitignore 里，可以随时整体删除，服务会自动重建。
+`data/` 四个子目录都在 gitignore 里，可以随时整体删除，服务会自动重建。
 单次生成产物在 `data/outputs/<jobId>/`：`scene.glb`、`scene.blend`、`spec.json`、
 `spec.public.json`（脱敏，供前端与下载）、`status.json`。
 

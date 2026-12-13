@@ -46,6 +46,21 @@
             <span class="journey-step" data-step="3"><i>3</i>导出复用</span>
           </div>
 
+          <section class="block project-block">
+            <div class="section-title">
+              <span>项目</span>
+              <span class="hint">共享画风</span>
+            </div>
+            <div class="project-row">
+              <select id="project-select" aria-label="选择项目">
+                <option value="">不归属项目</option>
+              </select>
+              <button class="mini-btn" id="project-new">+ 新建</button>
+              <button class="mini-btn" id="project-edit" disabled>编辑</button>
+            </div>
+            <div class="project-assets" id="project-assets" hidden></div>
+          </section>
+
           <section class="block">
             <div class="section-title">
               <span>生成能力</span>
@@ -157,6 +172,8 @@
               <div class="viewport-sub" id="scene-sub">输入提示词后将在此预览</div>
             </div>
             <div class="viewport-actions">
+              <button class="icon-btn rate-btn" id="rate-good" disabled title="这个结果符合预期">满意</button>
+              <button class="icon-btn rate-btn" id="rate-bad" disabled title="这个结果需要改进">需改进</button>
               <button class="icon-btn" id="share-btn" disabled>复制分享链接</button>
               <button class="icon-btn" id="regen-btn" disabled>重新生成</button>
               <button class="icon-btn" id="fit-btn" title="重置视角">⤢ 重置视角</button>
@@ -201,6 +218,13 @@
           <div id="spec-view" class="spec-view">
             <div class="empty-spec">生成后显示场景结构</div>
           </div>
+          <div class="panel-head insights-head">
+            <h2>质量洞察</h2>
+            <span class="hint" id="insight-rate">—</span>
+          </div>
+          <div id="insights-view" class="insights-view">
+            <div class="empty-spec">评价几个场景后，这里会沉淀可复用的优质样本</div>
+          </div>
           <div class="panel-head history-head">
             <h2>历史场景</h2>
             <span class="hint" id="history-count">0</span>
@@ -216,6 +240,53 @@
         </aside>
       </main>
     </div>
+
+    <div class="modal" id="project-modal" hidden>
+      <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="pm-title">
+        <h3 id="pm-title">新建项目</h3>
+        <label class="label" for="pm-name">项目名称</label>
+        <input id="pm-name" type="text" maxlength="40" placeholder="例如：钢铁小镇 第一章" />
+
+        <div class="grid-2">
+          <div>
+            <label class="label" for="pm-style">默认风格</label>
+            <select id="pm-style">
+              <option value="cinematic">电影感</option>
+              <option value="lowpoly">低多边形</option>
+              <option value="neon">霓虹发光</option>
+              <option value="clay">黏土质感</option>
+              <option value="wireframe">线框草图</option>
+            </select>
+          </div>
+          <div>
+            <label class="label" for="pm-density">默认密度</label>
+            <select id="pm-density">
+              <option value="sparse">稀疏</option>
+              <option value="balanced" selected>均衡</option>
+              <option value="dense">密集</option>
+            </select>
+          </div>
+        </div>
+
+        <label class="label">共享色板</label>
+        <div class="palette-row" id="pm-palette"></div>
+        <div class="palette-tools">
+          <button class="mini-btn" id="pm-palette-add">+ 添加颜色</button>
+          <span class="hint">至少 3 个颜色才会覆盖提示词推导的配色</span>
+        </div>
+
+        <label class="label" for="pm-notes">项目说明</label>
+        <textarea id="pm-notes" rows="2" maxlength="300" placeholder="统一画风约定，例如：冷灰金属外墙 + 暖黄窗光"></textarea>
+
+        <div class="modal-actions">
+          <button class="mini-btn danger" id="pm-delete" hidden>删除项目</button>
+          <span class="spacer"></span>
+          <button class="icon-btn" id="pm-cancel">取消</button>
+          <button class="primary-btn" id="pm-save">保存</button>
+        </div>
+      </div>
+    </div>
+
     <script type="module" src="/src/main.js"></script>
   </body>
 </html>

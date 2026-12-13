@@ -223,11 +223,14 @@ function positions (layout, count, rand, spread) {
   return out
 }
 
-export function buildSpec ({ prompt, style = 'cinematic', density = 'balanced', image, model }) {
+export function buildSpec ({ prompt, style = 'cinematic', density = 'balanced', image, model, palette: overridePalette }) {
   const rand = mulberry32(hashSeed(prompt + style + density))
   const theme = THEME_RULES.find((r) => r.re.test(prompt))
   const paletteKey = theme?.palette || (style === 'neon' ? 'neon' : style === 'clay' ? 'clay' : 'default')
-  const palette = PALETTES[paletteKey] || PALETTES.default
+  // 项目共享色板优先于主题推导：这是「同一套画风复用」的技术落点，
+  // 否则同一项目里每次生成的配色都会随提示词漂移。
+  const shared = Array.isArray(overridePalette) ? overridePalette.filter((c) => /^#[0-9a-fA-F]{3,8}$/.test(c)) : []
+  const palette = shared.length >= 3 ? shared.slice(0, 6) : (PALETTES[paletteKey] || PALETTES.default)
   const hints = STYLE_HINTS[style] || STYLE_HINTS.cinematic
 
   let layout = 'random'
